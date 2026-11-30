@@ -40,6 +40,11 @@ data class Match(
         profile != null && profile.status == AccountStatus.ACTIVE && profile.academyId == academyId &&
             ((profile.role == "DT" && profile.teamId == teamId) || profile.uid in operatorIds)
 
+    // US-009 · ¿Puede corregir o anular eventos? El DT del equipo siempre; un operador, solo mientras el partido
+    // NO está Finalizado (la regla canChangeEvents lo vuelve a revisar). Las inserciones posteriores usan canRecord.
+    fun canChangeEvents(profile: UserProfile?): Boolean =
+        profile != null && canRecord(profile) && ((profile.role == "DT" && profile.teamId == teamId) || !isFinished)
+
     val isLive: Boolean get() = status == MatchStatus.LIVE
     val isFinished: Boolean get() = status == MatchStatus.FINISHED
 

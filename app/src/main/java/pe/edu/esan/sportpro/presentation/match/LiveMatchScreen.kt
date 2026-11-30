@@ -35,8 +35,14 @@ import pe.edu.esan.sportpro.data.model.EVENT_NOTE_MAX
 import pe.edu.esan.sportpro.data.model.EventSide
 import pe.edu.esan.sportpro.data.model.MatchStatus
 import pe.edu.esan.sportpro.data.model.PlayerPick
+import pe.edu.esan.sportpro.data.model.FINISHED_ONLY_DT_MESSAGE
+import pe.edu.esan.sportpro.data.model.VOID_REASON_MAX
+import pe.edu.esan.sportpro.data.model.fields
 import pe.edu.esan.sportpro.data.remote.MatchEventRepository
 import pe.edu.esan.sportpro.presentation.components.ConfirmDialog
+import pe.edu.esan.sportpro.presentation.components.OptionsDialog
+import pe.edu.esan.sportpro.presentation.components.SelectablePill
+import pe.edu.esan.sportpro.ui.theme.ErrorTexto
 import pe.edu.esan.sportpro.presentation.components.ErrorBox
 import pe.edu.esan.sportpro.presentation.components.EventTypeBadge
 import pe.edu.esan.sportpro.presentation.components.InfoBox
@@ -63,11 +69,63 @@ import pe.edu.esan.sportpro.ui.theme.TurquesaOscuro
 // US-008 · "Registrar partido" (solo el DT del equipo y los operadores designados).
 // Arriba: marcador, cronómetro y controles. En medio: botones del catálogo. Abajo: la cronología (US-010).
 // Funciona sin conexión: los eventos quedan en el teléfono y se envían solos al reconectar.
+// US-009: al tocar un evento de la cronología se puede corregir, anular o ver su historial.
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun LiveMatchScreen(viewModel: LiveMatchViewModel, onBack: () -> Unit) {
+fun LiveMatchScreen(viewModel: LiveMatchViewModel, onBack: () -> Unit, onOpenHistory: (String) -> Unit) {
     val state by viewModel.uiState.collectAsState()
     val now by rememberNow(1_000)
     val match = state.match
+
+    // US-009 · Hoja de opciones del evento tocado
+    state.actionsFor?.let { event ->
+        OptionsDialog(title = "${event.typeName} · ${event.minute}'", onDismiss = viewModel::dismissActions) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                event.whoText().takeIf { it.isNotEmpty() }?.let {
+                    Text(it, color = TextoSecundario, style = MaterialTheme.typography.bodyLarge)
+                }
+                if (event.canBeChanged && state.canChangeEvents) {
+                    PrimaryButton("Corregir", viewModel::startCorrection)
+                    SecondaryButton("Anular", viewModel::askVoid)
+                } else if (event.canBeChanged) {
+                    // Operador con el partido finalizado
+                    Text(FINISHED_ONLY_DT_MESSAGE, color = TextoPrincipal, fontSize = 14.sp)
+                } else if (event.isVoided) {
+                    Text("Este evento está anulado: ya no se puede corregir.", color = TextoPrincipal, fontSize = 14.sp)
+                }
+                SecondaryButton("Ver historial", {
+                    viewModel.dismissActions()
+                    onOpenHistory(event.id)
+                })
+            }
+        }
+    }
+    // US-009 · Anular con motivo obligatorio
+    state.voiding?.let { event ->
+        SportProDialog(
+            title = "¿Anular «${event.typeName}»?",
+            confirmText = if (state.changing) "Anulando…" else "Anular",
+            confirmColor = ErrorTexto,
+            onConfirm = viewModel::confirmVoid,
+            onDismiss = viewModel::dismissVoid
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    (if (event.affectsScore) "Dejará de contar en el marcador. " else "") +
+                        "Esta acción no se puede deshacer.",
+                    color = TextoPrincipal,
+                    style = MaterialTheme.typography.bodyLarge
+                )
+                SportProTextField(
+                    value = state.voidReason,
+                    onValueChange = viewModel::onVoidReasonChange,
+                    label = "Motivo (${state.voidReason.length}/$VOID_REASON_MAX)",
+                    placeholder = "Por ejemplo: se registró dos veces",
+                    error = state.voidError
+                )
+            }
+        }
+    }
 
     state.confirmRepeat?.let { type ->
         SportProDialog(
@@ -97,7 +155,9 @@ fun LiveMatchScreen(viewModel: LiveMatchViewModel, onBack: () -> Unit) {
     SportProScreen {
         TopBarWithSteps(onBack = onBack)
         Spacer(Modifier.height(20.dp))
-        Title("Registrar partido")
+        // Finalizado o cancelado ya no se "registra": se ve su registro (como el botón "Ver registro del partido")
+        val closed = match?.isFinished == true || match?.status == MatchStatus.CANCELLED
+        Title(if (closed) "Registro del partido" else "Registrar partido")
 
         if (match == null) {
             Spacer(Modifier.height(16.dp))
@@ -202,8 +262,36 @@ fun LiveMatchScreen(viewModel: LiveMatchViewModel, onBack: () -> Unit) {
         Spacer(Modifier.height(20.dp))
         SectionLabel("Cronología")
         Spacer(Modifier.height(10.dp))
+        // US-009 · Filtro para completar los "Pendiente de identificar" uno por uno
+        val pendingCount = state.pendingIdentification.size
+        if (pendingCount > 0 || state.pendingFilter) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SelectablePill("Todos", selected = !state.pendingFilter) { if (state.pendingFilter) viewModel.togglePendingFilter() }
+                SelectablePill("Pendientes de identificar ($pendingCount)", selected = state.pendingFilter) {
+                    if (!state.pendingFilter) viewModel.togglePendingFilter()
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+        }
         if (!state.eventsLoaded && state.loadErrors["eventos"] == null) LoadingBox()
-        else EventTimeline(state.timeline, if (state.canSeeNotes) state.notes else emptyMap(), showAuthor = true)
+        else {
+            Text(
+                if (state.canChangeEvents) "Toca un evento para corregirlo, anularlo o ver su historial."
+                else "Toca un evento para ver su historial. Con el partido finalizado, solo el DT puede corregir o anular.",
+                color = TextoSecundario,
+                fontSize = 13.sp
+            )
+            Spacer(Modifier.height(8.dp))
+            EventTimeline(
+                state.recordTimeline,
+                if (state.canSeeNotes) state.notes else emptyMap(),
+                showAuthor = true,
+                showChanges = true,
+                emptyText = if (state.pendingFilter) "¡Listo! No quedan eventos pendientes de identificar."
+                else "Aún no hay eventos registrados.",
+                onEventClick = viewModel::onEventTapped
+            )
+        }
         Spacer(Modifier.height(12.dp))
     }
 }
@@ -215,12 +303,20 @@ private fun DraftPanel(state: LiveMatchUiState, viewModel: LiveMatchViewModel) {
     val draft = state.draft ?: return
     val match = state.match ?: return
     val type = draft.type
+    // US-009: la corrección reutiliza los mismos pasos, pero no se guarda al elegir el jugador:
+    // vuelve al resumen y se guarda con "Guardar corrección"
+    val correcting = state.isCorrecting
     SportProCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
             EventTypeBadge(type.icon, type.color, size = 40.dp)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(type.name, fontWeight = FontWeight.Black, fontSize = 18.sp, color = TextoPrincipal)
+                Text(
+                    if (correcting) "Corregir: ${type.name}" else type.name,
+                    fontWeight = FontWeight.Black,
+                    fontSize = 18.sp,
+                    color = TextoPrincipal
+                )
                 Text("Minuto ${state.minuteText.ifEmpty { "?" }}'", color = TextoSecundario, fontSize = 14.sp)
             }
             TextLink("Cancelar", color = TextoSecundario, onClick = viewModel::cancelDraft)
@@ -230,12 +326,14 @@ private fun DraftPanel(state: LiveMatchUiState, viewModel: LiveMatchViewModel) {
         when (state.step) {
             RecordStep.TEAM -> {
                 StepText("¿De qué equipo?")
+                if (correcting) CurrentText("Ahora: ${EventSide.label(draft.side)}. Si cambias el equipo, eliges de nuevo al jugador o el dorsal.")
                 PrimaryButton("Nosotros (${match.teamName})", { viewModel.onTeamChosen(EventSide.LOCAL) })
                 SecondaryButton("Rival (${match.rival})", { viewModel.onTeamChosen(EventSide.RIVAL) })
             }
             RecordStep.PLAYER -> {
                 val change = type.id == CHANGE_EVENT_ID
                 StepText(if (change) "¿Quién entra?" else "¿Quién fue?")
+                if (correcting) CurrentText("Ahora: ${draft.playerName.ifEmpty { "Sin identificar" }}")
                 val players = state.fieldPlayers
                 // En un cambio, primero los suplentes (los que pueden entrar)
                 if (change) {
@@ -250,38 +348,60 @@ private fun DraftPanel(state: LiveMatchUiState, viewModel: LiveMatchViewModel) {
             }
             RecordStep.PLAYER_OUT -> {
                 StepText("¿Quién sale?")
+                if (correcting) CurrentText("Ahora: ${draft.playerOutName.ifEmpty { "Sin identificar" }}")
                 val players = state.fieldPlayers
                 val outCandidates = players.onField.filter { it.playerId != draft.playerId }
                 PlayerGroup("En cancha", outCandidates, viewModel::onPlayerOutChosen)
-                NoPlayersHint(outCandidates.isEmpty(), state.lineupMissingForOperator)
+                // Al corregir un cambio ya aplicado, quien salió ahora está en la banca
+                val benchCandidates = if (correcting) players.bench.filter { it.playerId != draft.playerId } else emptyList()
+                PlayerGroup("Suplentes", benchCandidates, viewModel::onPlayerOutChosen)
+                NoPlayersHint(outCandidates.isEmpty() && benchCandidates.isEmpty(), state.lineupMissingForOperator)
                 SecondaryButton("Sin identificar", { viewModel.onPlayerOutChosen(null) })
             }
             RecordStep.RIVAL_NUMBER -> {
                 StepText("Dorsal del rival")
                 RivalKeypad(state.rivalNumberText, viewModel::onRivalDigit, viewModel::onRivalBackspace)
+                val verb = if (correcting) "Usar" else "Guardar con"
                 PrimaryButton(
-                    if (state.rivalNumberText.isEmpty()) "Guardar con dorsal" else "Guardar con #${state.rivalNumberText}",
+                    if (state.rivalNumberText.isEmpty()) "$verb dorsal" else "$verb #${state.rivalNumberText}",
                     { viewModel.onRivalNumberDone(withNumber = true) },
                     enabled = state.rivalNumberText.isNotEmpty()
                 )
                 SecondaryButton("Sin dorsal", { viewModel.onRivalNumberDone(withNumber = false) })
             }
-            RecordStep.CONFIRM, null -> PrimaryButton("Guardar", viewModel::saveCurrent)
+            RecordStep.CONFIRM, null -> {
+                if (correcting) {
+                    // Resumen de lo que quedará: equipo y jugador (o dorsal)
+                    if (draft.side.isNotEmpty()) {
+                        val who = draft.fields().whoText(type.id, pending = true)
+                        CurrentText("${EventSide.label(draft.side)}${if (who.isNotEmpty()) " · $who" else ""}")
+                        TextLink(
+                            if (type.id == CHANGE_EVENT_ID) "Cambiar jugadores" else "Cambiar equipo o jugador",
+                            onClick = viewModel::changeWho
+                        )
+                    }
+                } else {
+                    PrimaryButton("Guardar", viewModel::saveCurrent)
+                }
+            }
         }
 
-        // Paso opcional: minuto (propuesto por el cronómetro) y observación
-        TextLink(
-            if (state.showDetails) "Ocultar minuto y observación" else "Cambiar minuto u observación (opcional)",
-            onClick = viewModel::toggleDetails
-        )
-        if (state.showDetails) {
+        // Paso opcional: minuto (propuesto por el cronómetro) y observación. Al corregir, siempre a la vista.
+        if (!correcting) {
+            TextLink(
+                if (state.showDetails) "Ocultar minuto y observación" else "Cambiar minuto u observación (opcional)",
+                onClick = viewModel::toggleDetails
+            )
+        }
+        if (state.showDetails || correcting) {
             SportProTextField(
                 value = state.minuteText,
                 onValueChange = viewModel::onMinuteChange,
                 label = "Minuto (1 a $EVENT_MINUTE_MAX)",
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
             )
-            if (type.allowsNote) {
+            // Al corregir también se puede vaciar una observación que ya existía
+            if (type.allowsNote || (correcting && state.noteBefore.isNotEmpty())) {
                 SportProTextField(
                     value = draft.note,
                     onValueChange = viewModel::onNoteChange,
@@ -289,11 +409,20 @@ private fun DraftPanel(state: LiveMatchUiState, viewModel: LiveMatchViewModel) {
                     placeholder = "Solo la ven el DT, los operadores y la administración"
                 )
             }
-            if (state.step != RecordStep.CONFIRM) {
+            if (!correcting && state.step != RecordStep.CONFIRM) {
                 Text("Se guarda al elegir la opción de arriba.", color = TextoSecundario, fontSize = 13.sp)
             }
         }
+        if (correcting && state.step == RecordStep.CONFIRM) {
+            PrimaryButton("Guardar corrección", viewModel::saveCurrent, loading = state.changing)
+            Text("Para corregir se necesita conexión.", color = TextoSecundario, fontSize = 13.sp)
+        }
     }
+}
+
+@Composable
+private fun CurrentText(text: String) {
+    Text(text, color = TextoSecundario, fontSize = 14.sp)
 }
 
 @Composable

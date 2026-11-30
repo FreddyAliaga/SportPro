@@ -73,7 +73,8 @@ fun PlayerDetailScreen(
     onEditSport: () -> Unit,
     onInvitationCreated: () -> Unit,
     onTransferred: () -> Unit,
-    onEditPrivate: (() -> Unit)? = null
+    onEditPrivate: (() -> Unit)? = null,
+    onStats: ((String) -> Unit)? = null   // US-011: el apoderado ve las estadísticas de SU jugador
 ) {
     val state by viewModel.uiState.collectAsState()
     val player = state.player
@@ -143,6 +144,12 @@ fun PlayerDetailScreen(
             ErrorBox(it)
         }
         Messages(state.errorMessage, state.infoMessage)
+
+        // US-011: solo el apoderado de ESTE jugador (PRIVACIDAD: no ve las individuales de otros)
+        if (onStats != null && state.profile?.role == "PAD" && uid in player.guardianIds) {
+            Spacer(Modifier.height(12.dp))
+            SecondaryButton("Estadísticas", { onStats(player.id) })
+        }
 
         if (state.canManage && state.turnedAdult && !player.hasAccount && player.active) {
             Spacer(Modifier.height(12.dp))

@@ -58,7 +58,8 @@ fun MatchDetailScreen(
     onLineup: () -> Unit,
     onRecord: () -> Unit,          // US-008: "Registrar partido" (DT del equipo u operador)
     onWatch: () -> Unit,           // US-010: "Ver en vivo"
-    onReschedule: () -> Unit
+    onReschedule: () -> Unit,
+    onCorrections: () -> Unit = {} // US-009: "Correcciones y anulaciones" (ADM, solo lectura)
 ) {
     val state by viewModel.uiState.collectAsState()
     val now by rememberNow()
@@ -119,6 +120,11 @@ fun MatchDetailScreen(
         if (match.hasLiveData) {
             Spacer(Modifier.height(12.dp))
             SecondaryButton(if (match.isLive) "Ver en vivo" else "Ver marcador y cronología", onWatch)
+        }
+        // US-009: el ADM consulta las correcciones y anulaciones de este partido (últimos 30 días)
+        if (state.isAdmin && match.hasLiveData) {
+            Spacer(Modifier.height(12.dp))
+            SecondaryButton("Correcciones y anulaciones", onCorrections)
         }
 
         state.loadError?.let {

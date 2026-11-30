@@ -33,6 +33,29 @@ Responsable de este repositorio: **Freddy Aliaga** (FreddyAliaga). Equipo: Leopo
   - `AcademyRepository.publishMyMemberEntry`: cada usuario activo publica su ficha del directorio
     `academies/{id}/members/{uid}` (nombre, rol y estado) al iniciar sesión; si no hay conexión se envía después.
 - El marcador (`scoreOf`) y el minuto (`Match.currentMinute`) están en `data/model` para que los usen US-009 y US-011.
+- US-009: **corregir y anular** eventos SÍ exige conexión y usa **transacción** (`MatchEventRepository.correctEvent` /
+  `voidEvent`): lee la versión del evento y, si cambió desde que se abrió el formulario, no se aplica ("Tu corrección
+  no se aplicó…"). Corregir = mismo documento con `version + 1`; anular = `status "ANULADO"` (nunca se borra ni se
+  "des-anula"). En la misma transacción se crea `matches/{m}/events/{e}/eventHistory/{version}` (autor, hora del
+  servidor, `before`/`after` con los 7 campos y `noteChanged`, sin el texto de la observación). Se llama
+  `eventHistory` (no `history`) para no mezclarse con `players/{id}/history` en `collectionGroup`.
+  `late` y `postInsert` no cambian al corregir. En un 'cambio' no se cambia el equipo.
+  Quién corrige o anula (`canChangeEvents`, en reglas y en `Match`): el DT del equipo siempre; un operador solo
+  mientras el partido NO está FINALIZADO. Las inserciones posteriores (US-008) siguen con `canRecord`.
+  La regla no acepta correcciones vacías (debe cambiar un campo o la observación).
+- US-011: las estadísticas se calculan con funciones puras en `data/model/Stats.kt` (`teamStatsOf`, `playerStatsOf`),
+  con pruebas JUnit en `app/src/test` (`gradlew testDebugUnitTest`). Goles del jugador = eventos VIGENTES que afectan
+  el marcador, de Nosotros y con ese jugador. La asistencia (US-005) queda en `attendancePercent = null`.
+- Límites conocidos de US-009 / US-011 (aceptados, plan Spark):
+  - Las reglas de US-010 dejan leer los eventos a todos los miembros de la academia (también los anulados).
+    Ocultar los anulados y el historial a la familia y limitar las estadísticas individuales (el apoderado solo ve
+    las de sus jugadores) lo hace la app. `eventHistory` y `eventNotes` sí están cerrados por las reglas.
+  - `noteChanged` del historial no lo verifica del todo la regla (solo que la observación se escribió en la misma
+    operación cuando ningún campo cambió).
+  - Las estadísticas de PAD/JUG usan el **equipo actual** del jugador: tras un traslado no se cuentan sus partidos
+    con el equipo anterior.
+  - "Partido jugado" exige ser titular o entrar por un 'cambio': en un partido sin alineación, un jugador que no
+    entró por cambio no suma partido jugado (sus goles y tarjetas sí cuentan).
 
 ## Firebase: SOLO plan gratuito (Spark) – restricción del profesor
 - Proyecto `sportpro-841f9`. Firestore en `southamerica-east1`, **modo producción** con reglas en `firestore.rules` (se publican desde la consola).
@@ -72,8 +95,13 @@ Están como issues #1 a #16 en el GitHub Project **"SportPro – Historias de Us
 
 ### Estado de las historias (noviembre 2026)
 - **Hechas:** US-001, US-002, US-003, US-006, US-007, base de US-012 (bandeja de notificaciones en la app),
-  US-008 (registro en vivo, operadores, sin conexión) y US-010 (marcador y cronología en tiempo real).
-- **Pendientes:** US-004, US-005, US-009, US-011, US-012 (anuncios), US-013, US-014, US-015, US-016.
+  US-008 (registro en vivo, operadores, sin conexión), US-010 (marcador y cronología en tiempo real),
+  US-009 (corrección y anulación con historial) y US-011 (estadísticas; la asistencia llega con US-005).
+- **Pendientes:** US-004, US-005, US-012 (anuncios), US-013, US-014, US-015, US-016.
+
+## Índices de Firestore (se crean en la consola)
+- Grupo de colecciones `eventHistory`: `academyId` ascendente + `changedAt` descendente (consulta del ADM
+  "Correcciones y anulaciones", US-009). Ver README.
 
 ## Datos de prueba en Firestore
 - Los códigos de invitación se crean desde la app: los de DT, el ADM en "Usuarios e invitaciones" (US-002); los PAD/JUG,

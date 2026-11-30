@@ -88,6 +88,31 @@ object MatchRepository {
     fun reasonFlow(matchId: String, playerId: String): Flow<Result<CallupReason?>> =
         optionalDocumentFlow(reasonsRef(matchId).document(playerId)) { it.toReason() }
 
+    // ---------------------------------------------------------------- Estadísticas (US-011, lecturas únicas)
+
+    // Partidos FINALIZADOS de un equipo. Tres filtros de igualdad: Firestore los resuelve con los índices simples
+    // (sin índice compuesto). get() lee del servidor si hay conexión y, si no, responde con la caché del teléfono.
+    // Las reglas actuales ya lo permiten (miembros activos de la academia, US-006).
+    suspend fun finishedTeamMatches(academyId: String, teamId: String): Result<List<Match>> =
+        try {
+            val snapshot = matchesRef.whereEqualTo("academyId", academyId)
+                .whereEqualTo("teamId", teamId)
+                .whereEqualTo("status", MatchStatus.FINISHED)
+                .get().await()
+            Result.success(snapshot.documents.map { it.toMatch() })
+        } catch (e: Exception) {
+            Result.failure(Exception(friendly(e)))
+        }
+
+    // Alineación de un partido (null = no se armó)
+    suspend fun lineup(matchId: String): Result<Lineup?> =
+        try {
+            val snapshot = lineupRef(matchId).get().await()
+            Result.success(if (snapshot.exists()) snapshot.toLineup() else null)
+        } catch (e: Exception) {
+            Result.failure(Exception(friendly(e)))
+        }
+
     // ---------------------------------------------------------------- Crear partido (DT)
 
     // "Nuevo partido": empieza "Programado". El nombre del equipo se lee del equipo real

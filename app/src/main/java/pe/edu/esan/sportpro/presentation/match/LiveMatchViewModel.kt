@@ -10,6 +10,15 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import pe.edu.esan.sportpro.data.model.CHANGE_EVENT_ID
+import pe.edu.esan.sportpro.data.model.CHANGE_NEEDS_CONNECTION_MESSAGE
+import pe.edu.esan.sportpro.data.model.CORRECTION_CONFLICT_MESSAGE
+import pe.edu.esan.sportpro.data.model.EventChange
+import pe.edu.esan.sportpro.data.model.FINISHED_ONLY_DT_MESSAGE
+import pe.edu.esan.sportpro.data.model.VOID_REASON_MAX
+import pe.edu.esan.sportpro.data.model.pendingIdentificationEvents
+import pe.edu.esan.sportpro.data.model.toCorrectionDraft
+import pe.edu.esan.sportpro.data.model.validateCorrection
+import pe.edu.esan.sportpro.data.model.validateVoidReason
 import pe.edu.esan.sportpro.data.model.Callup
 import pe.edu.esan.sportpro.data.model.CallupResponse
 import pe.edu.esan.sportpro.data.model.DOUBLE_TAP_WINDOW_MS
@@ -64,11 +73,40 @@ data class LiveMatchUiState(
     val insertMode: Boolean = false,              // después del 'fin': "Insertar evento omitido"
     val confirmRepeat: EventType? = null,         // "¿Registrar otra vez «Gol»?" (mismo tipo en menos de 3 s)
     val confirmFinish: Boolean = false,
+    // US-009 · Corrección y anulación (DT del equipo y operadores)
+    val actionsFor: MatchEvent? = null,           // hoja "Corregir / Anular / Ver historial" del evento tocado
+    val editing: MatchEvent? = null,              // evento que se corrige (el borrador `draft` es la corrección)
+    val noteBefore: String = "",                  // observación que tenía al abrir la corrección
+    val voiding: MatchEvent? = null,              // diálogo "¿Anular «Gol»?"
+    val voidReason: String = "",
+    val voidError: String? = null,
+    val changing: Boolean = false,                // se está guardando una corrección o anulación (con conexión)
+    val pendingFilter: Boolean = false,           // "Pendientes de identificar (N)"
+    val historyEventId: String = "",              // "Ver historial"
+    val history: List<EventChange> = emptyList(),
+    val historyLoaded: Boolean = false,
     val loadErrors: Map<String, String> = emptyMap(),
     val errorMessage: String? = null,
     val infoMessage: String? = null
 ) {
     val loadError: String? get() = loadErrors.values.firstOrNull()
+
+    val isCorrecting: Boolean get() = editing != null && draft != null
+
+    // US-009 · Corregir o anular: el DT del equipo siempre; un operador, solo con el partido NO finalizado
+    val canChangeEvents: Boolean get() = match?.canChangeEvents(profile) == true
+
+    // US-009 · Eventos vigentes a los que les falta el jugador o el dorsal
+    val pendingIdentification: List<MatchEvent> get() = pendingIdentificationEvents(events)
+
+    // Cronología de "Registrar partido": todos (los anulados, tachados), o solo los pendientes de identificar
+    val recordTimeline: List<MatchEvent>
+        get() = if (pendingFilter) timelineOf(pendingIdentification) else timeline
+
+    // US-009 · Vista "En vivo": los anulados NO aparecen (solo los ve tachados el DT/operador al registrar)
+    val watchTimeline: List<MatchEvent> get() = timeline.filter { !it.isVoided }
+
+    val historyEvent: MatchEvent? get() = events.firstOrNull { it.id == historyEventId }
 
     // Puede registrar: el DT del equipo o un operador designado (RN-010)
     val canRecord: Boolean get() = match?.canRecord(profile) == true
@@ -114,6 +152,7 @@ class LiveMatchViewModel : ViewModel() {
     private var jobs: List<Job> = emptyList()
     private var notesJob: Job? = null
     private var callupsJob: Job? = null
+    private var historyJob: Job? = null
     private var startedKey = ""
 
     // Doble toque: último tipo registrado y cuándo
@@ -137,8 +176,8 @@ class LiveMatchViewModel : ViewModel() {
             listen("alineación", MatchRepository.lineupFlow(matchId)) { state, lineup -> state.copy(lineup = lineup) },
             viewModelScope.launch {
                 ConnectionChecker.onlineFlow().collect { online ->
-                    // Al volver la señal se borra el aviso del cronómetro (los demás errores se quedan)
-                    _uiState.update { (if (online) it.withoutClockMessage() else it).copy(online = online) }
+                    // Al volver la señal se borran los avisos de conexión (los demás errores se quedan)
+                    _uiState.update { (if (online) it.withoutConnectionMessages() else it).copy(online = online) }
                 }
             }
         )
@@ -151,6 +190,8 @@ class LiveMatchViewModel : ViewModel() {
         notesJob = null
         callupsJob?.cancel()
         callupsJob = null
+        historyJob?.cancel()
+        historyJob = null
         startedKey = ""
         lastTypeId = ""
         lastSavedAt = 0L
@@ -198,6 +239,13 @@ class LiveMatchViewModel : ViewModel() {
     // Quita solo el aviso "el cronómetro necesita conexión". Un rechazo del servidor no se borra aquí.
     private fun LiveMatchUiState.withoutClockMessage(): LiveMatchUiState =
         if (errorMessage == MatchEventRepository.CLOCK_NEEDS_CONNECTION_MESSAGE) copy(errorMessage = null) else this
+
+    // Al volver la señal: quita los dos avisos de conexión (cronómetro y "corregir o anular").
+    // Un rechazo del servidor u otro error no se borra aquí.
+    private fun LiveMatchUiState.withoutConnectionMessages(): LiveMatchUiState =
+        if (errorMessage == MatchEventRepository.CLOCK_NEEDS_CONNECTION_MESSAGE ||
+            errorMessage == CHANGE_NEEDS_CONNECTION_MESSAGE
+        ) copy(errorMessage = null) else this
 
     // Si el servidor rechaza una escritura (al instante o al reconectar)
     private val onRejected: (String) -> Unit = { message ->
@@ -271,7 +319,7 @@ class LiveMatchViewModel : ViewModel() {
 
     // Después del 'fin': mostrar u ocultar el catálogo para insertar un evento omitido
     fun toggleInsertMode() {
-        _uiState.update { it.withoutClockMessage().copy(insertMode = !it.insertMode, draft = null, step = null) }
+        _uiState.update { it.withoutClockMessage().copy(insertMode = !it.insertMode, draft = null, step = null, editing = null) }
     }
 
     // Toque 1: el tipo. Si es el mismo tipo de hace menos de 3 s, primero se pregunta (doble toque).
@@ -305,6 +353,7 @@ class LiveMatchViewModel : ViewModel() {
         _uiState.update {
             it.copy(
                 draft = draft,
+                editing = null,
                 step = if (type.requiresTeam || type.requiresPlayer || type.affectsScore) RecordStep.TEAM else RecordStep.CONFIRM,
                 minuteText = minute.toString(),
                 showDetails = false,
@@ -316,37 +365,54 @@ class LiveMatchViewModel : ViewModel() {
     }
 
     fun cancelDraft() {
-        _uiState.update { it.withoutClockMessage().copy(draft = null, step = null, showDetails = false) }
+        _uiState.update {
+            it.withoutClockMessage().copy(draft = null, step = null, showDetails = false, editing = null, noteBefore = "")
+        }
     }
 
     // Toque 2: el equipo. En TODOS los tipos con equipo se pide después el jugador o el dorsal; si el tipo no exige
     // jugador, "Sin identificar" o "Sin dorsal" lo guardan sin la etiqueta "Pendiente de identificar".
+    // US-009: al corregir, si el equipo CAMBIA se limpia el jugador o el dorsal anterior y se pide el nuevo.
     fun onTeamChosen(side: String) {
         val state = _uiState.value
         val draft = state.draft ?: return
-        val updated = draft.copy(side = side)
+        val updated = if (side == draft.side) draft else draft.copy(
+            side = side, playerId = "", playerName = "", rivalNumber = null, playerOutId = "", playerOutName = ""
+        )
         if (side == EventSide.LOCAL) {
             _uiState.update { it.withoutClockMessage().copy(draft = updated, step = RecordStep.PLAYER) }
         } else {
-            _uiState.update { it.withoutClockMessage().copy(draft = updated, step = RecordStep.RIVAL_NUMBER, rivalNumberText = "") }
+            _uiState.update {
+                it.withoutClockMessage().copy(
+                    draft = updated,
+                    step = RecordStep.RIVAL_NUMBER,
+                    rivalNumberText = updated.rivalNumber?.toString().orEmpty()
+                )
+            }
         }
     }
 
     // Toque 3: el jugador (null = "Sin identificar"). En un 'cambio' es el que ENTRA y después se pide el que sale.
+    // US-009: al corregir no se guarda aquí: se vuelve al resumen para tocar "Guardar corrección".
     fun onPlayerChosen(pick: PlayerPick?) {
-        val draft = _uiState.value.draft ?: return
+        val state = _uiState.value
+        val draft = state.draft ?: return
         val updated = draft.copy(playerId = pick?.playerId.orEmpty(), playerName = pick?.playerName.orEmpty())
-        if (draft.type.id == CHANGE_EVENT_ID) {
-            _uiState.update { it.withoutClockMessage().copy(draft = updated, step = RecordStep.PLAYER_OUT) }
-        } else {
-            save(updated)
+        when {
+            draft.type.id == CHANGE_EVENT_ID ->
+                _uiState.update { it.withoutClockMessage().copy(draft = updated, step = RecordStep.PLAYER_OUT) }
+            state.isCorrecting -> _uiState.update { it.withoutClockMessage().copy(draft = updated, step = RecordStep.CONFIRM) }
+            else -> save(updated)
         }
     }
 
     // 'Cambio': el jugador que SALE (null = "Sin identificar")
     fun onPlayerOutChosen(pick: PlayerPick?) {
-        val draft = _uiState.value.draft ?: return
-        save(draft.copy(playerOutId = pick?.playerId.orEmpty(), playerOutName = pick?.playerName.orEmpty()))
+        val state = _uiState.value
+        val draft = state.draft ?: return
+        val updated = draft.copy(playerOutId = pick?.playerId.orEmpty(), playerOutName = pick?.playerName.orEmpty())
+        if (state.isCorrecting) _uiState.update { it.withoutClockMessage().copy(draft = updated, step = RecordStep.CONFIRM) }
+        else save(updated)
     }
 
     // Teclado del dorsal del rival (1–99)
@@ -362,11 +428,13 @@ class LiveMatchViewModel : ViewModel() {
         _uiState.update { it.withoutClockMessage().copy(rivalNumberText = it.rivalNumberText.dropLast(1)) }
     }
 
-    // Guardar con el dorsal escrito, o sin dorsal (withNumber = false)
+    // Guardar con el dorsal escrito, o sin dorsal (withNumber = false). Al corregir, vuelve al resumen.
     fun onRivalNumberDone(withNumber: Boolean) {
         val state = _uiState.value
         val draft = state.draft ?: return
-        save(draft.copy(rivalNumber = if (withNumber) state.rivalNumberText.toIntOrNull() else null))
+        val updated = draft.copy(rivalNumber = if (withNumber) state.rivalNumberText.toIntOrNull() else null)
+        if (state.isCorrecting) _uiState.update { it.withoutClockMessage().copy(draft = updated, step = RecordStep.CONFIRM) }
+        else save(updated)
     }
 
     // Paso final OPCIONAL: minuto y observación (no cuenta como toque obligatorio)
@@ -384,9 +452,200 @@ class LiveMatchViewModel : ViewModel() {
         }
     }
 
-    // Botón "Guardar" (tipos sin equipo, o después de ajustar los detalles)
+    // Botón "Guardar" (tipos sin equipo, o después de ajustar los detalles) o "Guardar corrección" (US-009)
     fun saveCurrent() {
-        _uiState.value.draft?.let { save(it) }
+        val state = _uiState.value
+        val draft = state.draft ?: return
+        if (state.isCorrecting) saveCorrection(draft) else save(draft)
+    }
+
+    // ---------- US-009 · Corrección y anulación (DT del equipo y operadores; necesitan conexión) ----------
+
+    // Tocar un evento de la cronología: hoja con "Corregir", "Anular" y "Ver historial" ('inicio' y 'fin' no)
+    fun onEventTapped(event: MatchEvent) {
+        val state = _uiState.value
+        if (!state.canRecord || event.typeId == START_EVENT_ID || event.typeId == END_EVENT_ID) return
+        _uiState.update { it.withoutClockMessage().copy(actionsFor = event) }
+    }
+
+    fun dismissActions() {
+        _uiState.update { it.copy(actionsFor = null) }
+    }
+
+    // Un evento se puede cambiar si quien lo intenta puede (con el partido finalizado, solo el DT), si llegó al
+    // servidor y si hay conexión (la transacción compara la versión)
+    private fun changeBlockedReason(event: MatchEvent): String? = when {
+        !_uiState.value.canChangeEvents -> FINISHED_ONLY_DT_MESSAGE
+        event.hasPendingWrites -> "Este evento aún no llega al servidor. Espera a que se sincronice para corregirlo o anularlo."
+        !_uiState.value.online || !ConnectionChecker.isOnline() -> CHANGE_NEEDS_CONNECTION_MESSAGE
+        else -> null
+    }
+
+    // "Corregir": los mismos pasos del registro, con los datos actuales. Si estaba "Pendiente de identificar",
+    // empieza directo en el jugador (o el dorsal); si no, en el resumen con el minuto y la observación a la vista.
+    fun startCorrection() {
+        val state = _uiState.value
+        val event = state.actionsFor ?: return
+        _uiState.update { it.copy(actionsFor = null) }
+        if (!state.canRecord || !event.canBeChanged) return
+        changeBlockedReason(event)?.let { message ->
+            _uiState.update { it.copy(errorMessage = message, infoMessage = null) }
+            return
+        }
+        val note = state.notes[event.id].orEmpty()
+        val draft = event.toCorrectionDraft(state.types.firstOrNull { it.id == event.typeId }, note)
+        val step = when {
+            !event.pendingIdentification -> RecordStep.CONFIRM
+            event.side == EventSide.LOCAL -> RecordStep.PLAYER
+            event.side == EventSide.RIVAL -> RecordStep.RIVAL_NUMBER
+            else -> RecordStep.CONFIRM
+        }
+        _uiState.update {
+            it.copy(
+                draft = draft,
+                editing = event,
+                noteBefore = note,
+                step = step,
+                minuteText = event.minute.toString(),
+                showDetails = true,
+                rivalNumberText = event.rivalNumber?.toString().orEmpty(),
+                errorMessage = null,
+                infoMessage = null
+            )
+        }
+    }
+
+    // En el resumen de la corrección: volver a elegir equipo y jugador (en un 'cambio', solo los jugadores:
+    // el equipo de un cambio siempre es Nosotros)
+    fun changeWho() {
+        val state = _uiState.value
+        val draft = state.draft ?: return
+        val step = when {
+            draft.type.id == CHANGE_EVENT_ID || !draft.type.requiresTeam ->
+                if (draft.side == EventSide.LOCAL) RecordStep.PLAYER else RecordStep.CONFIRM
+            else -> RecordStep.TEAM
+        }
+        _uiState.update { it.withoutClockMessage().copy(step = step) }
+    }
+
+    private fun saveCorrection(draft: EventDraft) {
+        val state = _uiState.value
+        val match = state.match ?: return
+        val profile = state.profile ?: return
+        val original = state.editing ?: return
+        if (state.changing) return
+        // El partido pudo finalizar mientras un operador tenía la corrección abierta
+        if (!state.canChangeEvents) {
+            _uiState.update { it.copy(draft = null, step = null, editing = null, showDetails = false,
+                errorMessage = FINISHED_ONLY_DT_MESSAGE, infoMessage = null) }
+            return
+        }
+        val withMinute = draft.copy(minute = state.minuteText.toIntOrNull() ?: 0)
+        validateCorrection(original, withMinute, state.noteBefore)?.let { error ->
+            _uiState.update { it.copy(draft = withMinute, showDetails = true, errorMessage = error, infoMessage = null) }
+            return
+        }
+        _uiState.update { it.copy(draft = withMinute, changing = true, errorMessage = null, infoMessage = null) }
+        viewModelScope.launch {
+            val result = MatchEventRepository.correctEvent(match, original, withMinute, profile)
+            val message = result.exceptionOrNull()?.message
+            // Si alguien más lo cambió, se cierra el formulario: hay que abrirlo de nuevo con los datos nuevos
+            val close = result.isSuccess || message == CORRECTION_CONFLICT_MESSAGE
+            _uiState.update {
+                it.copy(
+                    changing = false,
+                    draft = if (close) null else it.draft,
+                    step = if (close) null else it.step,
+                    editing = if (close) null else it.editing,
+                    showDetails = if (close) false else it.showDetails,
+                    errorMessage = message,
+                    infoMessage = if (result.isSuccess) "Se corrigió: ${original.typeName}." else null
+                )
+            }
+        }
+    }
+
+    // "Anular": pide el motivo y confirma
+    fun askVoid() {
+        val state = _uiState.value
+        val event = state.actionsFor ?: return
+        _uiState.update { it.copy(actionsFor = null) }
+        if (!state.canRecord || !event.canBeChanged) return
+        changeBlockedReason(event)?.let { message ->
+            _uiState.update { it.copy(errorMessage = message, infoMessage = null) }
+            return
+        }
+        _uiState.update { it.copy(voiding = event, voidReason = "", voidError = null, errorMessage = null, infoMessage = null) }
+    }
+
+    fun onVoidReasonChange(text: String) {
+        _uiState.update { it.copy(voidReason = text.take(VOID_REASON_MAX), voidError = null) }
+    }
+
+    fun dismissVoid() {
+        if (_uiState.value.changing) return
+        _uiState.update { it.copy(voiding = null, voidReason = "", voidError = null) }
+    }
+
+    fun confirmVoid() {
+        val state = _uiState.value
+        val match = state.match ?: return
+        val profile = state.profile ?: return
+        val event = state.voiding ?: return
+        if (state.changing) return
+        if (!state.canChangeEvents) {
+            _uiState.update { it.copy(voiding = null, voidReason = "", errorMessage = FINISHED_ONLY_DT_MESSAGE, infoMessage = null) }
+            return
+        }
+        validateVoidReason(state.voidReason)?.let { error ->
+            _uiState.update { it.copy(voidError = error) }
+            return
+        }
+        _uiState.update { it.copy(changing = true, voidError = null) }
+        viewModelScope.launch {
+            val result = MatchEventRepository.voidEvent(match, event, state.voidReason, profile)
+            _uiState.update {
+                it.copy(
+                    changing = false,
+                    voiding = null,
+                    voidReason = "",
+                    errorMessage = result.exceptionOrNull()?.message,
+                    infoMessage = when {
+                        result.isFailure -> null
+                        event.affectsScore -> "Se anuló: ${event.typeName}. Ya no cuenta en el marcador."
+                        else -> "Se anuló: ${event.typeName}."
+                    }
+                )
+            }
+        }
+    }
+
+    // "Pendientes de identificar (N)": muestra solo esos en la cronología
+    fun togglePendingFilter() {
+        _uiState.update { it.copy(pendingFilter = !it.pendingFilter) }
+    }
+
+    // "Ver historial": escucha el historial del evento (DT, operadores y ADM)
+    fun openHistory(eventId: String) {
+        val state = _uiState.value
+        if (eventId.isEmpty() || state.matchId.isEmpty()) return
+        if (eventId == state.historyEventId && historyJob != null) return
+        historyJob?.cancel()
+        _uiState.update {
+            it.copy(actionsFor = null, historyEventId = eventId, history = emptyList(), historyLoaded = false,
+                loadErrors = it.loadErrors - "historial")
+        }
+        historyJob = listen("historial", MatchEventRepository.historyFlow(state.matchId, eventId)) { s, changes ->
+            s.copy(history = changes, historyLoaded = true)
+        }
+    }
+
+    fun closeHistory() {
+        historyJob?.cancel()
+        historyJob = null
+        _uiState.update {
+            it.copy(historyEventId = "", history = emptyList(), historyLoaded = false, loadErrors = it.loadErrors - "historial")
+        }
     }
 
     // Guarda el evento. Funciona sin conexión: queda en la caché y se envía solo al reconectar.

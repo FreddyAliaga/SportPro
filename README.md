@@ -28,6 +28,16 @@ App Android para la gestión de academias de fútbol (Desarrollo de Soluciones M
   pendientes de identificar, registrados tarde e inserción posterior.
 - **US-010 · Marcador y cronología en tiempo real:** vista "En vivo" para todos los miembros, marcador calculado en
   cada teléfono, aviso "Sin conexión" con el último estado conocido y marcador en la lista de partidos.
+- **US-009 · Corrección y anulación con trazabilidad:** desde la cronología de "Registrar partido" (DT y operadores) se
+  corrige el minuto, el equipo, el jugador o dorsal y la observación, o se anula con motivo obligatorio. Nada se borra:
+  cada cambio sube la versión del evento y queda en su historial (`eventHistory`) con autor, fecha y campos antes y
+  después ("Ver historial"). Los anulados se ven tachados solo para el DT y los operadores y dejan de contar en el
+  marcador. Si dos personas corrigen a la vez, la segunda ve "Tu corrección no se aplicó". Filtro "Pendientes de
+  identificar (N)" y consulta del ADM "Correcciones y anulaciones" de los últimos 30 días. Necesitan conexión.
+- **US-011 · Estadísticas:** por equipo (jugados, ganados, empatados, perdidos, goles a favor y en contra, goleadores) y
+  por jugador (partidos como titular o ingresando por un cambio, goles y tarjetas), solo con eventos vigentes de
+  partidos finalizados y con filtro de fechas. DT y ADM ven las de todo el equipo; el jugador mayor, las suyas; el
+  apoderado, las de sus jugadores. La asistencia a entrenamientos se agregará con la US-005.
 
 ## Reglas de seguridad de Firestore
 Las reglas viven en `firestore.rules`. Para publicarlas:
@@ -35,6 +45,26 @@ Las reglas viven en `firestore.rules`. Para publicarlas:
 2. Borra todo el contenido del editor y pega el archivo `firestore.rules` **completo** (no solo una parte).
 3. Toca **Publicar**. Si hay un error de sintaxis, la consola lo marca con la línea.
 4. Espera un minuto antes de probar la app (las reglas tardan un poco en aplicarse).
+
+## Índices de Firestore
+La consulta del ADM "Correcciones y anulaciones" (US-009) necesita un índice compuesto de **grupo de colecciones**:
+1. Consola de Firebase → **Firestore Database** → pestaña **Índices** → **Compuestos** → **Crear índice**.
+2. ID de la colección: `eventHistory` · Alcance de la consulta: **Grupo de colecciones**.
+3. Campos: `academyId` **Ascendente** y `changedAt` **Descendente**. Toca **Crear** y espera a que diga "Habilitado".
+
+También puedes abrir la pantalla como ADM: si falta el índice, en Logcat (filtro `SportPro`) aparece el enlace para
+crearlo directamente.
+
+## Pruebas unitarias
+Las funciones de estadísticas, marcador y corrección (en `data/model`) tienen pruebas JUnit en `app/src/test`.
+Para correrlas, en la terminal de Android Studio:
+
+```
+gradlew testDebugUnitTest
+```
+
+(En Windows PowerShell: `.\gradlew.bat testDebugUnitTest`.) El resultado queda en
+`app/build/reports/tests/testDebugUnitTest/index.html`.
 
 ## Trabajo en el repositorio
 - Una rama por historia: `feature/US-XXX-descripcion`, con Pull Request hacia `main`.

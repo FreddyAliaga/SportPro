@@ -8,6 +8,7 @@ rules_version = '2';
 // US-007 (catálogo configurable de tipos de evento)
 // US-008 (operadores, cronómetro, eventos del partido, observaciones y directorio de la academia)
 // US-010 (lectura en tiempo real de eventos por los miembros de la academia)
+// US-009 (corrección y anulación de eventos con versiones e historial eventHistory)
 // Notificaciones: bandeja dentro de la app (base de la US-012).
 // Se amplían en US-016.
 service cloud.firestore {
@@ -847,9 +848,12 @@ service cloud.firestore {
       // US-008 / US-010: eventos del partido: matches/{matchId}/events/{eventId}
       // Los leen los miembros activos de la academia (listeners en tiempo real).
       // Los crean el DT del equipo o un operador. El ID es un UUID creado en el teléfono (RN-013).
-      // Nunca se editan ni se borran por ahora (la US-009 abrirá la corrección con versiones).
-      // Lecturas: partido (antes y después), perfil, equipo, tipo de evento y la observación (6 de 10).
+      // Nunca se borran (RN-012). La US-009 abre la corrección y la anulación con versiones e historial.
+      // Lecturas al crear: partido (antes y después), perfil, equipo, tipo de evento y la observación (6 de 10).
       match /events/{eventId} {
+        // Límite conocido (US-009 / US-011, plan Spark): todo miembro activo de la academia lee los eventos, también
+        // los anulados y sus versiones. Ocultar los anulados a la familia y limitar las estadísticas individuales lo
+        // hace la app. El historial (eventHistory) y las observaciones sí están cerrados por estas reglas.
         allow read: if isMemberOf(get(matchPath(matchId)).data.academyId);
 
         allow create: if canRecord(get(matchPath(matchId)).data)
@@ -860,7 +864,88 @@ service cloud.firestore {
           // hasNote dice la verdad: la observación se crea en el MISMO lote
           && request.resource.data.hasNote == existsAfter(eventNotePath(matchId, eventId));
 
-        allow update, delete: if false;
+        // US-009: corregir (sigue VIGENTE) o anular (pasa a ANULADO, nunca al revés). El DT del equipo, o un
+        // operador mientras el partido NO está Finalizado (canChangeEvents); el ADM solo consulta. 'inicio' y 'fin'
+        // no se tocan. La versión sube de 1 en 1 y en la MISMA transacción se crea eventHistory/{nuevaVersion}
+        // coherente. late, postInsert, el tipo y quién lo creó no cambian.
+        // Lecturas: partido, perfil, equipo, la observación (después) y el historial (después) (5 de 10).
+        allow update: if canChangeEvents(get(matchPath(matchId)).data)
+          && resource.data.status == 'VIGENTE'
+          && !(resource.data.typeId in ['inicio', 'fin'])
+          && request.resource.data.version == resource.data.version + 1
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['minute', 'side', 'playerId', 'playerName', 'rivalNumber', 'playerOutId', 'playerOutName',
+                         'hasNote', 'pendingIdentification', 'status', 'version'])
+          && validEventPeople(request.resource.data)
+          && request.resource.data.pendingIdentification is bool
+          // Equipo: no se agrega ni se quita; solo cambia entre Nosotros y Rival, y nunca en un 'cambio'
+          && (unchanged('side')
+              || (resource.data.side in ['LOCAL', 'RIVAL'] && resource.data.typeId != 'cambio'
+                  && request.resource.data.side in ['LOCAL', 'RIVAL']))
+          && ((request.resource.data.status == 'VIGENTE'
+                // hasNote dice la verdad: hay observación con texto después del cambio
+                && request.resource.data.hasNote == (existsAfter(eventNotePath(matchId, eventId))
+                     && getAfter(eventNotePath(matchId, eventId)).data.note.size() > 0))
+              // Anular: solo cambian el estado y la versión
+              || (request.resource.data.status == 'ANULADO'
+                && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'version'])))
+          && existsAfter(eventHistoryPath(matchId, eventId, request.resource.data.version))
+          && (getAfter(eventHistoryPath(matchId, eventId, request.resource.data.version)).data.action == 'ANULACION')
+               == (request.resource.data.status == 'ANULADO');
+
+        allow delete: if false;
+
+        // US-009: historial del evento: matches/{matchId}/events/{eventId}/eventHistory/{version}
+        // Lo leen el DT del equipo, los operadores y el ADM. Se crea SOLO en la transacción de la corrección o
+        // anulación (el evento queda con esa versión después), por quien la hace y con la hora del servidor.
+        // before / after = los 7 campos del evento antes y después. PRIVACIDAD: sin el texto de la observación.
+        // Una CORRECCION debe cambiar algo: al menos uno de los 7 campos (before != after) o la observación.
+        // Límite conocido: noteChanged no se verifica del todo. Solo se comprueba que, si una corrección no cambia
+        // ningún campo y dice noteChanged == true, la observación se escribió en esta misma operación.
+        // Lecturas: partido, perfil, equipo, el evento (antes y después) y, solo si ningún campo cambió,
+        // la observación (después) (6 de 10, contando el evento antes y después por separado).
+        match /eventHistory/{entryId} {
+          allow read: if canSeeNotes(get(matchPath(matchId)).data);
+
+          allow create: if canChangeEvents(get(matchPath(matchId)).data)
+            && request.resource.data.keys().hasOnly(['version', 'action', 'changedBy', 'changedByName', 'changedAt',
+                 'academyId', 'teamId', 'matchId', 'eventId', 'typeId', 'typeName', 'reason', 'noteChanged',
+                 'before', 'after'])
+            && request.resource.data.version is int
+            && entryId == string(request.resource.data.version)
+            && exists(eventPath(matchId, eventId))
+            && get(eventPath(matchId, eventId)).data.version + 1 == request.resource.data.version
+            && getAfter(eventPath(matchId, eventId)).data.version == request.resource.data.version
+            && request.resource.data.matchId == matchId
+            && request.resource.data.eventId == eventId
+            && request.resource.data.academyId == get(matchPath(matchId)).data.academyId
+            && request.resource.data.teamId == get(matchPath(matchId)).data.teamId
+            && request.resource.data.typeId == get(eventPath(matchId, eventId)).data.typeId
+            && request.resource.data.typeName == get(eventPath(matchId, eventId)).data.typeName
+            && request.resource.data.changedBy == request.auth.uid
+            && request.resource.data.changedByName == myProfile().name
+            && request.resource.data.changedAt == request.time
+            && request.resource.data.before == eventFields(get(eventPath(matchId, eventId)).data)
+            && request.resource.data.after == eventFields(getAfter(eventPath(matchId, eventId)).data)
+            && request.resource.data.noteChanged is bool
+            && request.resource.data.reason is string && request.resource.data.reason.size() <= 140
+            && ((request.resource.data.action == 'CORRECCION'
+                  && getAfter(eventPath(matchId, eventId)).data.status == 'VIGENTE'
+                  && request.resource.data.reason == ''
+                  // no se aceptan correcciones vacías
+                  && (request.resource.data.before != request.resource.data.after
+                      || (request.resource.data.noteChanged == true
+                          && existsAfter(eventNotePath(matchId, eventId))
+                          && (getAfter(eventNotePath(matchId, eventId)).data.get('updatedAt', null) == request.time
+                              || getAfter(eventNotePath(matchId, eventId)).data.get('createdAt', null) == request.time))))
+                || (request.resource.data.action == 'ANULACION'
+                  && getAfter(eventPath(matchId, eventId)).data.status == 'ANULADO'
+                  && request.resource.data.noteChanged == false
+                  // motivo obligatorio
+                  && request.resource.data.reason.trim().size() > 0));
+
+          allow update, delete: if false;
+        }
       }
 
       // US-008: observación de un evento, APARTE para que solo la lean el DT, los operadores y el ADM
@@ -879,7 +964,28 @@ service cloud.firestore {
           && getAfter(eventPath(matchId, eventId)).data.createdBy == request.auth.uid
           && getAfter(eventPath(matchId, eventId)).data.hasNote == true;
 
-        allow update, delete: if false;
+        // US-009: agregar una observación a un evento que YA existía, en la misma transacción de su corrección
+        // (DT del equipo, u operador con el partido no finalizado). Lecturas: partido, perfil, equipo y el evento (5 de 10).
+        allow create: if canChangeEvents(get(matchPath(matchId)).data)
+          && request.resource.data.keys().hasOnly(['note', 'createdBy', 'createdAt'])
+          && request.resource.data.note is string
+          && request.resource.data.note.size() > 0 && request.resource.data.note.size() <= 140
+          && request.resource.data.createdBy == request.auth.uid
+          && request.resource.data.createdAt == request.time
+          && correctedNow(matchId, eventId)
+          && getAfter(eventPath(matchId, eventId)).data.hasNote == true;
+
+        // US-009: editar o vaciar la observación, en la misma transacción de la corrección del evento
+        // (mismo criterio que la corrección). Lecturas: partido, perfil, equipo y el evento (5 de 10).
+        allow update: if canChangeEvents(get(matchPath(matchId)).data)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['note', 'updatedBy', 'updatedAt'])
+          && request.resource.data.note is string && request.resource.data.note.size() <= 140
+          && request.resource.data.updatedBy == request.auth.uid
+          && request.resource.data.updatedAt == request.time
+          && correctedNow(matchId, eventId)
+          && getAfter(eventPath(matchId, eventId)).data.hasNote == (request.resource.data.note.size() > 0);
+
+        allow delete: if false;
       }
 
       // Alineación: matches/{matchId}/lineup/current (RN-009). La leen los miembros de la academia.
@@ -985,6 +1091,25 @@ service cloud.firestore {
       return /databases/$(database)/documents/matches/$(matchId)/eventNotes/$(eventId);
     }
 
+    // US-009: entrada del historial de un evento (el ID es la versión)
+    function eventHistoryPath(matchId, eventId, version) {
+      return /databases/$(database)/documents/matches/$(matchId)/events/$(eventId)/eventHistory/$(string(version));
+    }
+
+    // US-009: los 7 campos corregibles de un evento (lo que guarda el historial en before / after)
+    function eventFields(e) {
+      return {'minute': e.minute, 'side': e.side, 'playerId': e.playerId, 'playerName': e.playerName,
+              'rivalNumber': e.get('rivalNumber', null), 'playerOutId': e.playerOutId, 'playerOutName': e.playerOutName};
+    }
+
+    // US-009: el evento (que ya existía y está vigente) se corrige en esta misma operación: su versión sube en 1
+    // y sigue VIGENTE (una anulación no toca la observación)
+    function correctedNow(matchId, eventId) {
+      return exists(eventPath(matchId, eventId))
+        && getAfter(eventPath(matchId, eventId)).data.version == get(eventPath(matchId, eventId)).data.version + 1
+        && getAfter(eventPath(matchId, eventId)).data.status == 'VIGENTE';
+    }
+
     function eventTypePath(academyId, typeId) {
       return /databases/$(database)/documents/academies/$(academyId)/eventTypes/$(typeId);
     }
@@ -997,6 +1122,12 @@ service cloud.firestore {
     // Registra el partido: el DT del equipo o un operador (RN-010)
     function canRecord(m) {
       return isDtOfTeam(m.academyId, m.teamId) || isOperatorOf(m);
+    }
+
+    // US-009: corrige o anula eventos el DT del equipo siempre; un operador, solo mientras el partido NO está
+    // Finalizado (decisión de Freddy). Las inserciones posteriores de la US-008 siguen con canRecord.
+    function canChangeEvents(m) {
+      return isDtOfTeam(m.academyId, m.teamId) || (m.status != 'FINALIZADO' && isOperatorOf(m));
     }
 
     // Ven las observaciones: el DT del equipo, el ADM y los operadores
@@ -1053,19 +1184,10 @@ service cloud.firestore {
                              'banderin', 'mano', 'escudo', 'reloj', 'advertencia', 'estrella']
         && data.typeColor in ['#0E6B6F', '#2E7D32', '#1565C0', '#F2B705', '#C2410C', '#6A4C93', '#5F6B6D', '#E8710A']
         && data.affectsScore == type.affectsScore
-        && data.minute is int && data.minute >= 1 && data.minute <= 130
         // Equipo: solo si el tipo lo pide
         && ((type.requiresTeam == true && data.side in ['LOCAL', 'RIVAL'])
             || (type.requiresTeam == false && data.side == ''))
-        // Jugador nuestro (nombre corto) solo si es de nuestro equipo; dorsal solo si es del rival
-        && data.playerId is string && data.playerName is string && data.playerName.size() <= 30
-        && (data.playerId == '') == (data.playerName == '')
-        && data.playerOutId is string && data.playerOutName is string && data.playerOutName.size() <= 30
-        && (data.playerOutId == '') == (data.playerOutName == '')
-        && (data.playerOutId == '' || data.typeId == 'cambio')
-        && (data.side == 'LOCAL' || (data.playerId == '' && data.playerOutId == ''))
-        && (data.rivalNumber == null
-            || (data.side == 'RIVAL' && data.rivalNumber is int && data.rivalNumber >= 1 && data.rivalNumber <= 99))
+        && validEventPeople(data)
         && data.hasNote is bool && data.pendingIdentification is bool
         && data.late is bool && data.postInsert is bool
         && data.status == 'VIGENTE'
@@ -1075,6 +1197,21 @@ service cloud.firestore {
         && data.createdByName == myProfile().name
         && data.createdAt == request.time
         && data.clientCreatedAt is timestamp;
+    }
+
+    // Minuto, jugador y dorsal válidos (al registrar, US-008, y al corregir, US-009):
+    // jugador nuestro (nombre corto) solo si es de nuestro equipo; dorsal solo si es del rival;
+    // jugador que sale solo en un 'cambio'.
+    function validEventPeople(data) {
+      return data.minute is int && data.minute >= 1 && data.minute <= 130
+        && data.playerId is string && data.playerName is string && data.playerName.size() <= 30
+        && (data.playerId == '') == (data.playerName == '')
+        && data.playerOutId is string && data.playerOutName is string && data.playerOutName.size() <= 30
+        && (data.playerOutId == '') == (data.playerOutName == '')
+        && (data.playerOutId == '' || data.typeId == 'cambio')
+        && (data.side == 'LOCAL' || (data.playerId == '' && data.playerOutId == ''))
+        && (data.rivalNumber == null
+            || (data.side == 'RIVAL' && data.rivalNumber is int && data.rivalNumber >= 1 && data.rivalNumber <= 99));
     }
 
     // Momento del partido en que se registra el evento:
@@ -1177,6 +1314,13 @@ service cloud.firestore {
         && data.recipientUid == m.createdBy
         && dt.role == 'DT' && dt.status == 'active' && dt.teamId == m.teamId
         && dt.academyId == m.academyId;
+    }
+
+    // US-009: "Correcciones y anulaciones" del ADM (consulta collectionGroup('eventHistory') con
+    // where academyId == ... y changedAt >= hace 30 días). Solo el ADM de esa academia.
+    // Necesita el índice compuesto de grupo de colecciones eventHistory (academyId ↑, changedAt ↓).
+    match /{path=**}/eventHistory/{entryId} {
+      allow read: if isAdmOf(resource.data.academyId);
     }
 
     // Todo lo demás queda cerrado hasta que lo abra su historia de usuario.

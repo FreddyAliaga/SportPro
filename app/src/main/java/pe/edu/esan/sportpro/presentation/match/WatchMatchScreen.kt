@@ -84,7 +84,8 @@ fun WatchMatchScreen(viewModel: LiveMatchViewModel, onBack: () -> Unit, onRecord
         SectionLabel("Cronología")
         Spacer(Modifier.height(10.dp))
         if (!state.eventsLoaded && state.loadErrors["eventos"] == null) LoadingBox()
-        else EventTimeline(state.timeline, if (state.canSeeNotes) state.notes else emptyMap(), showAuthor = state.canSeeNotes)
+        // US-009: los anulados no aparecen aquí y los corregidos se ven con sus datos nuevos, sin etiqueta
+        else EventTimeline(state.watchTimeline, if (state.canSeeNotes) state.notes else emptyMap(), showAuthor = state.canSeeNotes)
         Spacer(Modifier.height(12.dp))
     }
 }

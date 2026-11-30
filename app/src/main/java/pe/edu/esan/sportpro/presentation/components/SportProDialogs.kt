@@ -40,6 +40,24 @@ fun SportProDialog(
     )
 }
 
+// Hoja de opciones (US-009: "Corregir / Anular / Ver historial"): las opciones van como botones en el contenido
+// y abajo solo "Cerrar"
+@Composable
+fun OptionsDialog(
+    title: String,
+    onDismiss: () -> Unit,
+    content: @Composable () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Tarjeta,
+        shape = RoundedCornerShape(28.dp),
+        title = { Text(title, color = TextoPrincipal, fontWeight = FontWeight.Black, fontSize = 20.sp) },
+        text = content,
+        confirmButton = { TextLink("Cerrar", color = TextoSecundario, onClick = onDismiss) }
+    )
+}
+
 // Confirmación simple (anular un código, desactivar un equipo, retirar a un jugador)
 @Composable
 fun ConfirmDialog(

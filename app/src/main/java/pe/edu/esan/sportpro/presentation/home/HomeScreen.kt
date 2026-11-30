@@ -27,6 +27,7 @@ import androidx.compose.material.icons.automirrored.outlined.EventNote
 import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.Groups
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Notifications
@@ -82,6 +83,8 @@ fun sectionsFor(role: String): List<HomeSection> = when (role) {
         HomeSection("invitaciones", "Usuarios e invitaciones", "US-002", Icons.Outlined.ConfirmationNumber),
         HomeSection("catalogo", "Catálogo de eventos", "US-007", Icons.AutoMirrored.Outlined.ListAlt),
         HomeSection("partidos", "Partidos", "US-006", Icons.Outlined.SportsSoccer),   // solo lectura
+        HomeSection("correcciones", "Correcciones y anulaciones", "US-009", Icons.Outlined.History),   // solo lectura
+        HomeSection("estadisticas", "Estadísticas", "US-011", Icons.Outlined.BarChart),
         HomeSection("mensualidades", "Mensualidades", "US-004", Icons.Outlined.Payments),
         HomeSection("avisos", "Avisos de pruebas", "US-014", Icons.Outlined.Campaign),
         HomeSection("moderacion", "Moderación", "US-013", Icons.Outlined.Flag),

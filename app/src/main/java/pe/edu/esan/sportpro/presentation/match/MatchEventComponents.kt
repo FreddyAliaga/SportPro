@@ -5,6 +5,23 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
+import androidx.compose.ui.text.buildAnnotatedString
+import pe.edu.esan.sportpro.data.model.ChangeAction
+import pe.edu.esan.sportpro.data.model.ChangeLine
+import pe.edu.esan.sportpro.data.model.END_EVENT_ID
+import pe.edu.esan.sportpro.data.model.EventChange
+import pe.edu.esan.sportpro.data.model.START_EVENT_ID
+import pe.edu.esan.sportpro.data.model.toMatchTimeText
+import pe.edu.esan.sportpro.data.model.toShortDateText
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -121,35 +138,62 @@ fun PendingBanner(pending: Int) {
 }
 
 // Cronología del partido (los más nuevos arriba). notes = observaciones (vacío si no puede verlas).
+// US-009: showChanges = etiquetas "Corregido" y "Anulado" (solo DT y operadores); onEventClick = abre la hoja
+// "Corregir / Anular / Ver historial" (null = la fila no se toca, como en "En vivo").
 @Composable
-fun EventTimeline(events: List<MatchEvent>, notes: Map<String, String>, showAuthor: Boolean) {
+fun EventTimeline(
+    events: List<MatchEvent>,
+    notes: Map<String, String>,
+    showAuthor: Boolean,
+    showChanges: Boolean = false,
+    emptyText: String = "Aún no hay eventos registrados.",
+    onEventClick: ((MatchEvent) -> Unit)? = null
+) {
     if (events.isEmpty()) {
-        Text("Aún no hay eventos registrados.", color = TextoSecundario, fontSize = 15.sp)
+        Text(emptyText, color = TextoSecundario, fontSize = 15.sp)
         return
     }
     SportProCard {
         events.forEachIndexed { index, event ->
             if (index > 0) HorizontalDivider(color = BordeSuave)
-            EventRow(event, notes[event.id], showAuthor)
+            val clickable = onEventClick != null && event.typeId != START_EVENT_ID && event.typeId != END_EVENT_ID
+            Box(
+                if (clickable) Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 44.dp)
+                    .clickable(onClickLabel = "Opciones de ${event.typeName}", role = Role.Button) { onEventClick?.invoke(event) }
+                else Modifier.fillMaxWidth()
+            ) {
+                EventRow(event, notes[event.id], showAuthor, showChanges)
+            }
         }
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun EventRow(event: MatchEvent, note: String?, showAuthor: Boolean) {
-    Row(verticalAlignment = Alignment.Top) {
+private fun EventRow(event: MatchEvent, note: String?, showAuthor: Boolean, showChanges: Boolean) {
+    // Anulado: tachado y atenuado (solo llega aquí en la vista del DT y los operadores)
+    val voided = showChanges && event.isVoided
+    Row(verticalAlignment = Alignment.Top, modifier = if (voided) Modifier.alpha(0.55f) else Modifier) {
         Text(
             "${event.minute}'",
             fontWeight = FontWeight.Black,
             fontSize = 16.sp,
             color = TextoPrincipal,
+            textDecoration = if (voided) TextDecoration.LineThrough else null,
             modifier = Modifier.width(40.dp).padding(top = 10.dp)
         )
         EventTypeBadge(event.typeIcon, event.typeColor, size = 40.dp, contentDescription = eventIconLabel(event.typeIcon))
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(event.typeName, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp, color = TextoPrincipal)
+            Text(
+                event.typeName,
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = 16.sp,
+                color = TextoPrincipal,
+                textDecoration = if (voided) TextDecoration.LineThrough else null
+            )
             val who = event.whoText()
             val sideText = when (event.side) {
                 "LOCAL" -> "Nosotros"
@@ -165,18 +209,76 @@ private fun EventRow(event: MatchEvent, note: String?, showAuthor: Boolean) {
                 Text("Registró ${event.createdByName}", color = TextoSecundario, fontSize = 12.sp)
             }
             val tags = listOfNotNull(
-                if (event.pendingIdentification) "Pendiente de identificar" else null,
+                if (event.pendingIdentification && !voided) "Pendiente de identificar" else null,
                 if (event.late) "Registrado tarde" else null,
-                if (event.postInsert) "Inserción posterior" else null
+                if (event.postInsert) "Inserción posterior" else null,
+                if (showChanges && event.isCorrected && !event.isVoided) "Corregido" else null
             )
-            if (tags.isNotEmpty() || event.hasPendingWrites) {
+            if (tags.isNotEmpty() || event.hasPendingWrites || voided) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (voided) StatusChip("Anulado", Fondo, TextoPrincipal)
                     tags.forEach { StatusChip(it, SuperficieSuave, TurquesaOscuro) }
                     if (event.hasPendingWrites) StatusChip("Sin sincronizar", CoralSuave, CoralTexto)
                 }
             }
         }
     }
+}
+
+// US-009 · Una entrada del historial: versión, acción, autor, fecha y hora, qué cambió y el motivo (si se anuló)
+@Composable
+fun EventChangeCard(change: EventChange, title: String? = null) {
+    SportProCard {
+        title?.let { Text(it, fontWeight = FontWeight.Black, fontSize = 16.sp, color = TextoPrincipal) }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            StatusChip(
+                "${ChangeAction.label(change.action)} · versión ${change.version}",
+                if (change.isVoid) Fondo else SuperficieSuave,
+                if (change.isVoid) TextoPrincipal else TurquesaOscuro
+            )
+        }
+        val whenText = change.changedAt?.let { "${it.toShortDateText()} a las ${it.toMatchTimeText()}" } ?: "Enviando…"
+        Text("${change.changedByName.ifBlank { "Alguien del equipo" }} · $whenText", color = TextoSecundario, fontSize = 14.sp)
+        change.changeLines().forEach { line ->
+            if (line.hasValues) ChangeLineText(line) else Text(line.field, color = TextoPrincipal, fontSize = 15.sp)
+        }
+        if (change.isVoid && change.reason.isNotBlank()) {
+            Text("Motivo: “${change.reason}”", color = TextoPrincipal, fontSize = 15.sp)
+        }
+    }
+}
+
+// "Jugador: Luis T. → Mateo R." con la flecha como ícono dentro del texto (el carácter "→" casi no se veía
+// con la fuente Nunito). Si el texto es largo, sigue en la línea de abajo como cualquier texto.
+// TalkBack lee "Jugador: cambió de Luis T. a Mateo R.".
+private const val ARROW_ID = "flecha"
+
+@Composable
+private fun ChangeLineText(line: ChangeLine) {
+    val text = buildAnnotatedString {
+        append("${line.field}: ${line.before} ")
+        appendInlineContent(ARROW_ID, "→")
+        append(" ${line.after}")
+    }
+    val arrow = mapOf(
+        ARROW_ID to InlineTextContent(Placeholder(15.sp, 15.sp, PlaceholderVerticalAlign.TextCenter)) {
+            Icon(
+                Icons.AutoMirrored.Filled.ArrowForward,
+                contentDescription = null,
+                tint = TextoPrincipal,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+    )
+    Text(
+        text,
+        inlineContent = arrow,
+        color = TextoPrincipal,
+        fontSize = 15.sp,
+        modifier = Modifier.clearAndSetSemantics {
+            contentDescription = "${line.field}: cambió de ${line.before} a ${line.after}"
+        }
+    )
 }
 
 // Botón grande de un tipo del catálogo (mínimo 56 dp de alto): ícono y color del tipo

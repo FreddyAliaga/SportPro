@@ -1,17 +1,24 @@
 package pe.edu.esan.sportpro.data.remote
 
+import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.MetadataChanges
+import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.WriteBatch
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
-import pe.edu.esan.sportpro.data.model.CHANGE_EVENT_ID
+import kotlinx.coroutines.tasks.await
+import pe.edu.esan.sportpro.data.model.CHANGE_NEEDS_CONNECTION_MESSAGE
+import pe.edu.esan.sportpro.data.model.CORRECTION_CONFLICT_MESSAGE
+import pe.edu.esan.sportpro.data.model.ChangeAction
 import pe.edu.esan.sportpro.data.model.EVENT_NOTE_MAX
+import pe.edu.esan.sportpro.data.model.EventChange
 import pe.edu.esan.sportpro.data.model.EventDraft
+import pe.edu.esan.sportpro.data.model.EventFields
 import pe.edu.esan.sportpro.data.model.EventNote
 import pe.edu.esan.sportpro.data.model.EventSide
 import pe.edu.esan.sportpro.data.model.EventStatus
@@ -21,6 +28,9 @@ import pe.edu.esan.sportpro.data.model.Match
 import pe.edu.esan.sportpro.data.model.MatchEvent
 import pe.edu.esan.sportpro.data.model.MatchStatus
 import pe.edu.esan.sportpro.data.model.UserProfile
+import pe.edu.esan.sportpro.data.model.VOID_REASON_MAX
+import pe.edu.esan.sportpro.data.model.fields
+import pe.edu.esan.sportpro.data.model.pendingIdentificationOf
 import java.util.Date
 import java.util.UUID
 
@@ -75,6 +85,25 @@ import java.util.UUID
 //   teléfono). Se corrige anulando uno de los dos con la US-009.
 // - Dorsal del rival: para el rival, escribir el dorsal ES el paso "jugador", así que son 4 o 5 toques
 //   (tipo, Rival, 1 o 2 dígitos, Guardar) en lugar de 3. Con "Sin dorsal" son 3 toques.
+//
+// US-009 · Corrección y anulación (RN-012). A diferencia del registro, SÍ exigen conexión y usan TRANSACCIÓN:
+// - Corregir actualiza el MISMO documento con version + 1; anular deja status "ANULADO" (nunca se borra).
+// - En la misma transacción se crea eventHistory/{nuevaVersion} con el autor, la hora del servidor y los 7 campos
+//   antes y después (la regla los compara con el evento real). El texto de la observación no va al historial.
+// - Dos personas a la vez: la transacción vuelve a leer el evento. Si su versión ya no es la que había cuando la
+//   persona abrió el formulario (o ya está anulado), NO se aplica: "Tu corrección no se aplicó…". Esto importa porque
+//   Firestore reintenta solo la transacción si el documento cambió: sin esta revisión, la segunda pisaría a la primera.
+//   Además, la regla exige version == anterior + 1 y que eventHistory/{version} no exista todavía.
+// - Un evento "Sin sincronizar" (aún no llega al servidor) no se corrige: la pantalla pide esperar.
+// - Quién: el DT del equipo siempre; un operador, solo mientras el partido NO está Finalizado (regla canChangeEvents).
+//
+// Límites conocidos de la US-009 / US-011 (aceptados por el plan gratuito Spark, sin Cloud Functions):
+// - Las reglas de la US-010 dejan leer los eventos a TODOS los miembros activos de la academia, también los anulados
+//   y sus datos corregidos. Ocultar los anulados a la familia ("En vivo") y limitar las estadísticas individuales
+//   (un apoderado solo ve las de sus jugadores) lo hace la APP, no las reglas. El historial (eventHistory) y las
+//   observaciones (eventNotes) sí están cerrados por las reglas al DT, los operadores y el ADM.
+// - noteChanged del historial no se verifica del todo: la regla solo exige que, si una corrección no cambia ningún
+//   campo y dice noteChanged = true, la observación se haya escrito en esa misma operación.
 object MatchEventRepository {
 
     private val firestore = FirebaseFirestore.getInstance()
@@ -82,6 +111,11 @@ object MatchEventRepository {
     private fun matchRef(matchId: String) = firestore.collection("matches").document(matchId)
     private fun eventsRef(matchId: String) = matchRef(matchId).collection("events")
     private fun notesRef(matchId: String) = matchRef(matchId).collection("eventNotes")
+    private fun historyRef(matchId: String, eventId: String) = eventsRef(matchId).document(eventId).collection(HISTORY)
+
+    // Nombre de la subcolección del historial. No se llama "history" porque players/{id}/history ya existe y la
+    // consulta del ADM (collectionGroup) mezclaría los dos.
+    private const val HISTORY = "eventHistory"
 
     const val REJECTED_MESSAGE =
         "El servidor no aceptó un registro: puede que el partido haya cambiado de estado o que ya no seas operador."
@@ -106,11 +140,34 @@ object MatchEventRepository {
         awaitClose { registration.remove() }
     }
 
+    // US-011 · Eventos de un partido, una sola vez (estadísticas). Sin conexión responde con la caché.
+    suspend fun events(matchId: String): Result<List<MatchEvent>> =
+        try {
+            Result.success(eventsRef(matchId).get().await().documents.map { it.toEvent() })
+        } catch (e: Exception) {
+            Result.failure(Exception(FirebaseAuthManager.friendlyMessage(e)))
+        }
+
     // Observaciones (solo DT del equipo, operadores y ADM: las reglas no dejan leerlas a nadie más)
     fun notesFlow(matchId: String): Flow<Result<List<EventNote>>> =
         queryFlow(notesRef(matchId)) {
             EventNote(eventId = it.id, note = it.getString("note") ?: "", createdBy = it.getString("createdBy") ?: "")
         }
+
+    // US-009 · Historial de UN evento (DT del equipo, operadores y ADM), de la versión más antigua a la más nueva
+    fun historyFlow(matchId: String, eventId: String): Flow<Result<List<EventChange>>> =
+        queryFlow(historyRef(matchId, eventId).orderBy("version")) { it.toChange() }
+
+    // US-009 · "Correcciones y anulaciones" del ADM: todas las de la academia desde `since` (últimos 30 días),
+    // de la más nueva a la más antigua. Necesita un índice compuesto de GRUPO DE COLECCIONES en la consola
+    // (eventHistory: academyId ascendente + changedAt descendente); si falta, el enlace para crearlo queda en Logcat.
+    fun academyChangesFlow(academyId: String, since: Date): Flow<Result<List<EventChange>>> =
+        queryFlow(
+            firestore.collectionGroup(HISTORY)
+                .whereEqualTo("academyId", academyId)
+                .whereGreaterThanOrEqualTo("changedAt", Timestamp(since))
+                .orderBy("changedAt", Query.Direction.DESCENDING)
+        ) { it.toChange() }
 
     // ---------------------------------------------------------------- Eventos (funcionan sin conexión)
 
@@ -126,6 +183,138 @@ object MatchEventRepository {
         batch.set(eventsRef(match.id).document(eventId), eventData(draft, by, note.isNotEmpty()))
         if (note.isNotEmpty()) batch.set(notesRef(match.id).document(eventId), noteData(note, by))
     }
+
+    // ---------------------------------------------------------------- Corrección y anulación (US-009, necesitan conexión)
+
+    // "Guardar corrección": minuto, equipo, jugador (o dorsal del rival) y observación.
+    // original = el evento tal como estaba cuando se abrió el formulario (su versión decide si se aplica).
+    // draft.type.requiresPlayer decide si queda "Pendiente de identificar".
+    suspend fun correctEvent(match: Match, original: MatchEvent, draft: EventDraft, by: UserProfile): Result<Unit> {
+        if (!ConnectionChecker.isOnline()) return Result.failure(Exception(CHANGE_NEEDS_CONNECTION_MESSAGE))
+        return try {
+            val eventRef = eventsRef(match.id).document(original.id)
+            val noteRef = notesRef(match.id).document(original.id)
+            val after = draft.fields()
+            val note = draft.note.trim().take(EVENT_NOTE_MAX)
+            firestore.runTransaction { transaction ->
+                // En una transacción primero se lee todo y después se escribe
+                val current = checkUnchanged(transaction.get(eventRef), original)
+                val noteSnapshot = transaction.get(noteRef)
+                val noteBefore = if (noteSnapshot.exists()) noteSnapshot.getString("note").orEmpty().trim() else ""
+                val noteChanged = note != noteBefore   // los dos lados sin espacios de más
+                val version = current.version + 1
+                transaction.update(
+                    eventRef,
+                    fieldsData(after) + mapOf(
+                        "hasNote" to note.isNotEmpty(),
+                        "pendingIdentification" to pendingIdentificationOf(draft.type.requiresPlayer, current.typeId, after),
+                        "version" to version.toLong()
+                    )
+                )
+                // Observación: se actualiza (o se vacía) si ya existía; se crea si no existía y ahora hay texto
+                if (noteChanged) {
+                    if (noteSnapshot.exists()) {
+                        transaction.update(
+                            noteRef,
+                            mapOf("note" to note, "updatedBy" to by.uid, "updatedAt" to FieldValue.serverTimestamp())
+                        )
+                    } else {
+                        transaction.set(noteRef, noteData(note, by))
+                    }
+                }
+                transaction.set(
+                    historyRef(match.id, original.id).document(version.toString()),
+                    historyData(match, current, version, ChangeAction.CORRECTION, by, after, "", noteChanged)
+                )
+            }.await()
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(Exception(changeError(e)))
+        }
+    }
+
+    // "Anular": status "ANULADO" con motivo obligatorio. Nada más cambia y no se puede deshacer.
+    suspend fun voidEvent(match: Match, original: MatchEvent, reason: String, by: UserProfile): Result<Unit> {
+        if (!ConnectionChecker.isOnline()) return Result.failure(Exception(CHANGE_NEEDS_CONNECTION_MESSAGE))
+        return try {
+            val eventRef = eventsRef(match.id).document(original.id)
+            firestore.runTransaction { transaction ->
+                val current = checkUnchanged(transaction.get(eventRef), original)
+                val version = current.version + 1
+                transaction.update(eventRef, mapOf("status" to EventStatus.VOIDED, "version" to version.toLong()))
+                transaction.set(
+                    historyRef(match.id, original.id).document(version.toString()),
+                    historyData(
+                        match, current, version, ChangeAction.VOID, by, current.fields(),
+                        reason.trim().take(VOID_REASON_MAX), noteChanged = false
+                    )
+                )
+            }.await()
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(Exception(changeError(e)))
+        }
+    }
+
+    // El evento sigue igual que cuando se abrió el formulario (misma versión y vigente); si no, no se aplica
+    private fun checkUnchanged(snapshot: DocumentSnapshot, original: MatchEvent): MatchEvent {
+        if (!snapshot.exists()) throw IllegalStateException("No encontramos este evento.")
+        val current = snapshot.toEvent()
+        if (current.version != original.version || !current.isValid) throw IllegalStateException(CORRECTION_CONFLICT_MESSAGE)
+        if (!current.canBeChanged) throw IllegalStateException("'Inicio' y 'Fin' no se pueden corregir ni anular.")
+        return current
+    }
+
+    private fun changeError(e: Exception): String {
+        val own = e as? IllegalStateException ?: e.cause as? IllegalStateException
+        if (own != null) return own.message ?: CORRECTION_CONFLICT_MESSAGE
+        val code = (e as? FirebaseFirestoreException ?: e.cause as? FirebaseFirestoreException)?.code
+        return if (code == FirebaseFirestoreException.Code.PERMISSION_DENIED) CHANGE_DENIED_MESSAGE
+        else FirebaseAuthManager.friendlyMessage(e)
+    }
+
+    const val CHANGE_DENIED_MESSAGE =
+        "No pudimos guardar el cambio: puede que ya no seas el DT del equipo ni operador de este partido, " +
+            "o que alguien más haya cambiado este evento. Revisa y vuelve a intentarlo."
+
+    // Los 7 campos corregibles (los mismos que compara la regla en before / after)
+    private fun fieldsData(fields: EventFields): Map<String, Any?> = mapOf(
+        "minute" to fields.minute.toLong(),
+        "side" to fields.side,
+        "playerId" to fields.playerId,
+        "playerName" to fields.playerName,
+        "rivalNumber" to fields.rivalNumber?.toLong(),
+        "playerOutId" to fields.playerOutId,
+        "playerOutName" to fields.playerOutName
+    )
+
+    // Entrada del historial. changedByName = nombre del perfil real (la regla lo compara). Sin texto de observación.
+    private fun historyData(
+        match: Match,
+        current: MatchEvent,
+        version: Int,
+        action: String,
+        by: UserProfile,
+        after: EventFields,
+        reason: String,
+        noteChanged: Boolean
+    ): Map<String, Any?> = mapOf(
+        "version" to version.toLong(),
+        "action" to action,
+        "changedBy" to by.uid,
+        "changedByName" to by.name,
+        "changedAt" to FieldValue.serverTimestamp(),
+        "academyId" to match.academyId,
+        "teamId" to match.teamId,
+        "matchId" to match.id,
+        "eventId" to current.id,
+        "typeId" to current.typeId,
+        "typeName" to current.typeName,
+        "reason" to reason,
+        "noteChanged" to noteChanged,
+        "before" to fieldsData(current.fields()),
+        "after" to fieldsData(after)
+    )
 
     // ---------------------------------------------------------------- Cronómetro (necesita conexión)
 
@@ -227,33 +416,18 @@ object MatchEventRepository {
     // Campos del evento (los mismos que valida firestore.rules)
     private fun eventData(draft: EventDraft, by: UserProfile, hasNote: Boolean): Map<String, Any?> {
         val type = draft.type
-        val side = if (type.requiresTeam || type.requiresPlayer || type.affectsScore) draft.side else EventSide.NONE
-        val local = side == EventSide.LOCAL
-        val rival = side == EventSide.RIVAL
-        val playerId = if (local) draft.playerId else ""
-        val playerOutId = if (local && type.id == CHANGE_EVENT_ID) draft.playerOutId else ""
-        val rivalNumber = if (rival) draft.rivalNumber else null
-        // Pendiente de identificar: el tipo pide jugador y no se eligió (en un cambio, falta quien entra o quien sale)
-        val pending = type.requiresPlayer && when {
-            local -> playerId.isEmpty() || (type.id == CHANGE_EVENT_ID && playerOutId.isEmpty())
-            rival -> rivalNumber == null
-            else -> true
-        }
+        // Equipo, jugador (nombre corto), dorsal y jugador que sale según el tipo (data/model: EventDraft.fields)
+        val fields = draft.fields()
         return mapOf(
             "typeId" to type.id,
             "typeName" to type.name,
             "typeIcon" to type.icon,
             "typeColor" to type.color,
-            "affectsScore" to type.affectsScore,
-            "minute" to draft.minute.toLong(),
-            "side" to side,
-            "playerId" to playerId,
-            "playerName" to if (playerId.isNotEmpty()) draft.playerName.take(30) else "",
-            "rivalNumber" to rivalNumber?.toLong(),
-            "playerOutId" to playerOutId,
-            "playerOutName" to if (playerOutId.isNotEmpty()) draft.playerOutName.take(30) else "",
+            "affectsScore" to type.affectsScore
+        ) + fieldsData(fields) + mapOf(
             "hasNote" to hasNote,
-            "pendingIdentification" to pending,
+            // Pendiente de identificar: el tipo pide jugador y no se eligió (en un cambio, falta quien entra o quien sale)
+            "pendingIdentification" to pendingIdentificationOf(type.requiresPlayer, type.id, fields),
             // "Registrado tarde": solo si el usuario BAJÓ el minuto que propuso el cronómetro
             "late" to (!draft.postInsert && draft.minute < draft.proposedMinute),
             "postInsert" to draft.postInsert,
@@ -301,5 +475,34 @@ object MatchEventRepository {
         createdAt = getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)?.toDate(),
         clientCreatedAt = getTimestamp("clientCreatedAt")?.toDate(),
         hasPendingWrites = metadata.hasPendingWrites()
+    )
+
+    private fun DocumentSnapshot.toChange() = EventChange(
+        id = id,
+        version = getLong("version")?.toInt() ?: 0,
+        action = getString("action") ?: ChangeAction.CORRECTION,
+        changedBy = getString("changedBy") ?: "",
+        changedByName = getString("changedByName") ?: "",
+        changedAt = getTimestamp("changedAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)?.toDate(),
+        academyId = getString("academyId") ?: "",
+        teamId = getString("teamId") ?: "",
+        matchId = getString("matchId") ?: "",
+        eventId = getString("eventId") ?: "",
+        typeId = getString("typeId") ?: "",
+        typeName = getString("typeName") ?: "",
+        reason = getString("reason") ?: "",
+        noteChanged = getBoolean("noteChanged") ?: false,
+        before = (get("before") as? Map<*, *>).toFields(),
+        after = (get("after") as? Map<*, *>).toFields()
+    )
+
+    private fun Map<*, *>?.toFields() = EventFields(
+        minute = (this?.get("minute") as? Number)?.toInt() ?: 1,
+        side = this?.get("side") as? String ?: EventSide.NONE,
+        playerId = this?.get("playerId") as? String ?: "",
+        playerName = this?.get("playerName") as? String ?: "",
+        rivalNumber = (this?.get("rivalNumber") as? Number)?.toInt(),
+        playerOutId = this?.get("playerOutId") as? String ?: "",
+        playerOutName = this?.get("playerOutName") as? String ?: ""
     )
 }

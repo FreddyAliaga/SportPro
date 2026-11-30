@@ -40,6 +40,9 @@ import pe.edu.esan.sportpro.presentation.callup.CallupViewModel
 import pe.edu.esan.sportpro.presentation.callup.CallupsScreen
 import pe.edu.esan.sportpro.presentation.notification.NotificationViewModel
 import pe.edu.esan.sportpro.presentation.notification.NotificationsScreen
+import pe.edu.esan.sportpro.presentation.match.CorrectionsScreen
+import pe.edu.esan.sportpro.presentation.match.CorrectionsViewModel
+import pe.edu.esan.sportpro.presentation.match.EventHistoryScreen
 import pe.edu.esan.sportpro.presentation.match.LineupScreen
 import pe.edu.esan.sportpro.presentation.match.LiveMatchScreen
 import pe.edu.esan.sportpro.presentation.match.LiveMatchViewModel
@@ -64,6 +67,8 @@ import pe.edu.esan.sportpro.presentation.player.PlayerViewModel
 import pe.edu.esan.sportpro.presentation.player.PrivateFormScreen
 import pe.edu.esan.sportpro.presentation.player.RosterScreen
 import pe.edu.esan.sportpro.presentation.components.SportProDialog
+import pe.edu.esan.sportpro.presentation.stats.StatsScreen
+import pe.edu.esan.sportpro.presentation.stats.StatsViewModel
 import pe.edu.esan.sportpro.ui.theme.TextoPrincipal
 
 @Composable
@@ -85,9 +90,15 @@ fun AppNavGraph() {
     val liveMatchViewModel: LiveMatchViewModel = viewModel()
     // Base de la US-012: bandeja de notificaciones dentro de la app (todos los roles)
     val notificationViewModel: NotificationViewModel = viewModel()
+    // US-009: correcciones y anulaciones de los últimos 30 días (ADM)
+    val correctionsViewModel: CorrectionsViewModel = viewModel()
+    // US-011: estadísticas por jugador y por equipo
+    val statsViewModel: StatsViewModel = viewModel()
 
     val closeSession: () -> Unit = {
         notificationViewModel.stop()
+        correctionsViewModel.stop()
+        statsViewModel.stop()
         academyViewModel.stop()
         playerViewModel.stop()
         catalogViewModel.stop()
@@ -247,6 +258,8 @@ fun AppNavGraph() {
                         "notificaciones" -> navController.navigate("notifications")  // base de la US-012 (todos)
                         // US-006 / US-010: "Partidos" de todos los roles (DT y ADM gestionan; PAD y JUG siguen en vivo)
                         "partidos" -> navController.navigate("matches")
+                        "correcciones" -> navController.navigate("corrections")      // US-009 (ADM)
+                        "estadisticas" -> navController.navigate("stats")            // US-011 (DT, ADM y JUG)
                         else -> navController.navigate("section/${section.id}")
                     }
                 },
@@ -418,8 +431,31 @@ fun AppNavGraph() {
                 onEditPrivate = {
                     playerViewModel.startEditPrivate()
                     navController.navigate("player_private")
-                }
+                },
+                onStats = { playerId -> navController.navigate("stats?playerId=$playerId") }   // US-011 (PAD)
             )
+        }
+
+        // ---------- US-011 · Estadísticas (DT y ADM: equipo y jugadores; JUG: las suyas; PAD: las de su jugador) ----------
+        composable(
+            "stats?playerId={playerId}",
+            arguments = listOf(navArgument("playerId") { type = NavType.StringType; defaultValue = "" })
+        ) { backStackEntry ->
+            val playerId = backStackEntry.arguments?.getString("playerId").orEmpty()
+            val profile = loginViewModel.uiState.collectAsState().value.profile
+            // Se recalcula cada vez que se ENTRA (como "Actualizar"), pero no al girar el teléfono,
+            // para no gastar lecturas de Firebase: "entered" sobrevive al giro gracias a rememberSaveable.
+            var entered by rememberSaveable { mutableStateOf(false) }
+            LaunchedEffect(playerId, profile) {
+                if (profile != null) {
+                    statsViewModel.start(profile, playerId, refresh = !entered)
+                    entered = true
+                } else {
+                    loginViewModel.ensureProfile()
+                }
+            }
+            val back = backClearingMessages(navController) {}
+            StatsScreen(viewModel = statsViewModel, onBack = back)
         }
         composable("player_private") {
             StartPlayers(loginViewModel, playerViewModel)
@@ -566,7 +602,8 @@ fun AppNavGraph() {
                 onReschedule = {
                     matchViewModel.startReschedule()
                     navController.navigate("match/$matchId/edit")
-                }
+                },
+                onCorrections = { navController.navigate("corrections?matchId=$matchId") }   // US-009 (ADM)
             )
         }
         // Parte C · Alineación (DT edita hasta el inicio; ADM solo lectura)
@@ -622,7 +659,44 @@ fun AppNavGraph() {
                 liveMatchViewModel.clearMessages()
                 liveMatchViewModel.cancelDraft()
             }
-            LiveMatchScreen(viewModel = liveMatchViewModel, onBack = back)
+            LiveMatchScreen(
+                viewModel = liveMatchViewModel,
+                onBack = back,
+                onOpenHistory = { eventId -> navController.navigate("match/$matchId/history/$eventId") }   // US-009
+            )
+        }
+
+        // ---------- US-009 · "Ver historial" de un evento (DT del equipo, operadores y ADM) ----------
+        composable("match/{matchId}/history/{eventId}") { backStackEntry ->
+            val matchId = backStackEntry.arguments?.getString("matchId").orEmpty()
+            val eventId = backStackEntry.arguments?.getString("eventId").orEmpty()
+            val profile = loginViewModel.uiState.collectAsState().value.profile
+            // "back" va ANTES del LaunchedEffect: al entrar, primero se cierra un historial anterior y
+            // después se abre este. Al revés, closeHistory() borraría el que se acaba de abrir.
+            val back = backClearingMessages(navController, liveMatchViewModel::closeHistory)
+            LaunchedEffect(matchId, eventId, profile) {
+                if (profile != null) {
+                    liveMatchViewModel.select(matchId, profile)
+                    liveMatchViewModel.openHistory(eventId)
+                } else {
+                    loginViewModel.ensureProfile()
+                }
+            }
+            EventHistoryScreen(viewModel = liveMatchViewModel, onBack = back)
+        }
+
+        // ---------- US-009 · Correcciones y anulaciones (ADM, solo lectura; últimos 30 días) ----------
+        composable(
+            "corrections?matchId={matchId}",
+            arguments = listOf(navArgument("matchId") { type = NavType.StringType; defaultValue = "" })
+        ) { backStackEntry ->
+            val matchId = backStackEntry.arguments?.getString("matchId").orEmpty()
+            val profile = loginViewModel.uiState.collectAsState().value.profile
+            LaunchedEffect(matchId, profile) {
+                if (profile != null) correctionsViewModel.start(profile, matchId) else loginViewModel.ensureProfile()
+            }
+            val back = backClearingMessages(navController) {}
+            CorrectionsScreen(viewModel = correctionsViewModel, onBack = back)
         }
 
         // ---------- US-010 · Vista "En vivo" (todos los miembros de la academia) ----------
@@ -709,6 +783,9 @@ private fun NavController.navigateToInvite(academyViewModel: AcademyViewModel) {
 // y al volver atrás sin guardar, para que no aparezcan en otra pantalla. Si se vuelve porque se
 // guardó (onSaved), el mensaje "¡Listo!" sí se ve en la pantalla anterior.
 // Devuelve la acción "atrás" (flecha de la pantalla y botón atrás del teléfono).
+// OJO, el orden importa: los LaunchedEffect corren en el orden en que se escriben. Si clearMessages
+// deshace algo que la ruta prepara al entrar (por ejemplo closeHistory), llama a esta función ANTES
+// del LaunchedEffect de la ruta; si no, lo recién preparado se borra al instante.
 @Composable
 private fun backClearingMessages(navController: NavController, clearMessages: () -> Unit): () -> Unit {
     var entered by rememberSaveable { mutableStateOf(false) }

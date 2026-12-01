@@ -59,7 +59,9 @@ fun MatchDetailScreen(
     onRecord: () -> Unit,          // US-008: "Registrar partido" (DT del equipo u operador)
     onWatch: () -> Unit,           // US-010: "Ver en vivo"
     onReschedule: () -> Unit,
-    onCorrections: () -> Unit = {} // US-009: "Correcciones y anulaciones" (ADM, solo lectura)
+    onCorrections: () -> Unit = {}, // US-009: "Correcciones y anulaciones" (ADM, solo lectura)
+    onSummary: () -> Unit = {},     // US-015: "Resumen con IA" (DT del equipo; ADM solo lectura)
+    summaryCard: @Composable () -> Unit = {}   // US-015: "Resumen del partido" publicado (todos los miembros)
 ) {
     val state by viewModel.uiState.collectAsState()
     val now by rememberNow()
@@ -126,6 +128,13 @@ fun MatchDetailScreen(
             Spacer(Modifier.height(12.dp))
             SecondaryButton("Correcciones y anulaciones", onCorrections)
         }
+        // US-015: "Resumen con IA" solo para el DT de ESTE equipo con el partido Finalizado; el ADM lo ve sin editar
+        if (match.isFinished && (state.canManageMatch || state.isAdmin)) {
+            Spacer(Modifier.height(12.dp))
+            SecondaryButton(if (state.canManageMatch) "Resumen con IA" else "Resumen con IA (solo lectura)", onSummary)
+        }
+        // US-015: resumen publicado, con nombres cortos y 'Desactualizado' si corresponde
+        summaryCard()
 
         state.loadError?.let {
             Spacer(Modifier.height(12.dp))

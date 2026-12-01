@@ -15,6 +15,8 @@ Responsable de este repositorio: **Freddy Aliaga** (FreddyAliaga). Equipo: Leopo
 - Jetpack Compose (BoM 2026.02.01) + Material 3 + material-icons-extended · Navigation Compose 2.10.1 · Coil 2.7.0
 - lifecycle-viewmodel-compose 2.11.0
 - Firebase BoM 34.19.0: firebase-auth, firebase-firestore · plugin google-services 4.5.0
+- US-015 (sin versión propia, por el BoM): firebase-ai, firebase-config, firebase-appcheck-playintegrity y
+  firebase-appcheck-debug (solo `debugImplementation`; proveedor en `src/debug` y `src/release`, `AppCheckSetup.kt`)
 - Versiones en `gradle/libs.versions.toml`.
 
 ## Arquitectura (MVVM, lo exige el curso)
@@ -46,6 +48,29 @@ Responsable de este repositorio: **Freddy Aliaga** (FreddyAliaga). Equipo: Leopo
 - US-011: las estadísticas se calculan con funciones puras en `data/model/Stats.kt` (`teamStatsOf`, `playerStatsOf`),
   con pruebas JUnit en `app/src/test` (`gradlew testDebugUnitTest`). Goles del jugador = eventos VIGENTES que afectan
   el marcador, de Nosotros y con ese jugador. La asistencia (US-005) queda en `attendancePercent = null`.
+- US-015: lógica pura en `data/model/Summary.kt` (+ `SummaryJson.kt`), pruebas en `SummaryTest`; acceso en
+  `data/remote/SummaryRepository.kt` (Firebase AI Logic con Gemini Developer API, modelo por defecto
+  `gemini-3.8-flash`, temperatura baja, JSON con `responseSchema`, 30 s, exige conexión; Remote Config
+  `summary_model` y `summary_max_generations` con `coerceIn(1, 5)`); pantallas en `presentation/summary`.
+  - Al modelo solo van equipos, marcador y eventos VIGENTES con ids cortos E1, E2… (tabla en el teléfono), minuto,
+    tipo (`typeName`, riesgo aceptado), equipo, dorsal y `dorsalSale` en 'cambio'. Nunca nombres, observaciones,
+    `playerId`, `createdBy`, `createdByName` ni `academyId`.
+  - Identificadores "Jugador #7" / "Rival #7" / minutos "23'"; verificación y reemplazo solo con esos patrones y borde
+    de palabra. "Jugador s/n" (sin dorsal, dorsal repetido o fuera del plantel actual) nunca se reemplaza. Los nombres
+    del mapa `names` salen del nombre corto del evento.
+  - Firestore: `matches/{m}/summaries/{n}` (n 1..5 en orden; BORRADOR → PUBLICADO → REEMPLAZADO; SOLO texto,
+    `names`, estado y aprobación), `matches/{m}/summaryDrafts/{n}` (lo que generó Gemini: entrada, refs, hechos,
+    lectura, modelo y plantilla; solo DT del equipo y ADM; se crea en la misma transacción que summaries/{n};
+    update/delete false; decisión de Freddy para que la academia no lea lo generado) y
+    `matches/{m}/summaryReviews/{n}` (evaluación, solo DT y ADM). Aprobar = un lote (resumen + evaluación + anterior
+    REEMPLAZADO). Alertas y 'Desactualizado' (huella SHA-256 de id:versión:estado de los eventos) se calculan al mostrar.
+  - Remote Config: intervalo de 60 s en debug y 1 h en release (`BuildVariantSettings.kt` en src/debug y src/release,
+    sin buildConfig). Modelo inexistente (404) → mensaje propio, distinto del de conexión.
+  - Decisiones de Freddy (30/11): PUBLICADO lo lee cualquier miembro activo de la academia; ADM lee borradores y
+    evaluación sin editar; se puede regenerar y volver a publicar dentro del límite de 5; comunidad → US-013.
+  - Límites aceptados: dorsal actual del plantel; solo cuenta la generación guardada (las descartadas gastan cuota de
+    Gemini); las reglas no revisan cada hecho; el máximo menor de Remote Config lo aplica la app; un solo PUBLICADO lo
+    asegura la app. App Check con "Aplicar" SOLO en Firebase AI Logic; el token de depuración nunca va al repo.
 - Límites conocidos de US-009 / US-011 (aceptados, plan Spark):
   - Las reglas de US-010 dejan leer los eventos a todos los miembros de la academia (también los anulados).
     Ocultar los anulados y el historial a la familia y limitar las estadísticas individuales (el apoderado solo ve
@@ -97,7 +122,8 @@ Están como issues #1 a #16 en el GitHub Project **"SportPro – Historias de Us
 - **Hechas:** US-001, US-002, US-003, US-006, US-007, base de US-012 (bandeja de notificaciones en la app),
   US-008 (registro en vivo, operadores, sin conexión), US-010 (marcador y cronología en tiempo real),
   US-009 (corrección y anulación con historial) y US-011 (estadísticas; la asistencia llega con US-005).
-- **Pendientes:** US-004, US-005, US-012 (anuncios), US-013, US-014, US-015, US-016.
+- **En curso:** US-015 (resumen con IA) en `feature/US-015-resumen-ia`; publicar en la comunidad queda para US-013.
+- **Pendientes:** US-004, US-005, US-012 (anuncios), US-013, US-014, US-016.
 
 ## Índices de Firestore (se crean en la consola)
 - Grupo de colecciones `eventHistory`: `academyId` ascendente + `changedAt` descendente (consulta del ADM

@@ -69,6 +69,9 @@ import pe.edu.esan.sportpro.presentation.player.RosterScreen
 import pe.edu.esan.sportpro.presentation.components.SportProDialog
 import pe.edu.esan.sportpro.presentation.stats.StatsScreen
 import pe.edu.esan.sportpro.presentation.stats.StatsViewModel
+import pe.edu.esan.sportpro.presentation.summary.PublishedSummaryCard
+import pe.edu.esan.sportpro.presentation.summary.SummaryScreen
+import pe.edu.esan.sportpro.presentation.summary.SummaryViewModel
 import pe.edu.esan.sportpro.ui.theme.TextoPrincipal
 
 @Composable
@@ -94,8 +97,11 @@ fun AppNavGraph() {
     val correctionsViewModel: CorrectionsViewModel = viewModel()
     // US-011: estadísticas por jugador y por equipo
     val statsViewModel: StatsViewModel = viewModel()
+    // US-015: resumen del partido con IA (DT genera y aprueba; ADM consulta; todos ven el publicado)
+    val summaryViewModel: SummaryViewModel = viewModel()
 
     val closeSession: () -> Unit = {
+        summaryViewModel.stop()
         notificationViewModel.stop()
         correctionsViewModel.stop()
         statsViewModel.stop()
@@ -592,7 +598,12 @@ fun AppNavGraph() {
             val back = backClearingMessages(navController, matchViewModel::clearMessages)
             val matchId = backStackEntry.arguments?.getString("matchId").orEmpty()
             val profile = loginViewModel.uiState.collectAsState().value.profile
-            LaunchedEffect(matchId, profile) { if (profile != null) matchViewModel.selectMatch(matchId) }
+            LaunchedEffect(matchId, profile) {
+                if (profile != null) {
+                    matchViewModel.selectMatch(matchId)
+                    summaryViewModel.select(matchId, profile)   // US-015: tarjeta del resumen publicado
+                }
+            }
             MatchDetailScreen(
                 viewModel = matchViewModel,
                 onBack = back,
@@ -603,8 +614,20 @@ fun AppNavGraph() {
                     matchViewModel.startReschedule()
                     navController.navigate("match/$matchId/edit")
                 },
-                onCorrections = { navController.navigate("corrections?matchId=$matchId") }   // US-009 (ADM)
+                onCorrections = { navController.navigate("corrections?matchId=$matchId") },   // US-009 (ADM)
+                onSummary = { navController.navigate("match/$matchId/summary") },              // US-015
+                summaryCard = { PublishedSummaryCard(summaryViewModel) }
             )
+        }
+        // ---------- US-015 · Resumen con IA (DT del equipo; ADM solo lectura) ----------
+        composable("match/{matchId}/summary") { backStackEntry ->
+            val matchId = backStackEntry.arguments?.getString("matchId").orEmpty()
+            val profile = loginViewModel.uiState.collectAsState().value.profile
+            LaunchedEffect(matchId, profile) {
+                if (profile != null) summaryViewModel.select(matchId, profile) else loginViewModel.ensureProfile()
+            }
+            val back = backClearingMessages(navController, summaryViewModel::clearMessages)
+            SummaryScreen(viewModel = summaryViewModel, onBack = back)
         }
         // Parte C · Alineación (DT edita hasta el inicio; ADM solo lectura)
         composable("match/{matchId}/lineup") { backStackEntry ->
@@ -704,13 +727,19 @@ fun AppNavGraph() {
             val matchId = backStackEntry.arguments?.getString("matchId").orEmpty()
             val profile = loginViewModel.uiState.collectAsState().value.profile
             LaunchedEffect(matchId, profile) {
-                if (profile != null) liveMatchViewModel.select(matchId, profile) else loginViewModel.ensureProfile()
+                if (profile != null) {
+                    liveMatchViewModel.select(matchId, profile)
+                    summaryViewModel.select(matchId, profile)   // US-015: tarjeta del resumen publicado
+                } else {
+                    loginViewModel.ensureProfile()
+                }
             }
             val back = backClearingMessages(navController, liveMatchViewModel::clearMessages)
             WatchMatchScreen(
                 viewModel = liveMatchViewModel,
                 onBack = back,
-                onRecord = { navController.navigate("match/$matchId/live") }
+                onRecord = { navController.navigate("match/$matchId/live") },
+                summaryCard = { PublishedSummaryCard(summaryViewModel) }
             )
         }
 

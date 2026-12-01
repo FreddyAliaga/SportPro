@@ -199,7 +199,8 @@ fun SportProTextField(
     error: String? = null,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     visualTransformation: VisualTransformation = VisualTransformation.None,
-    trailingIcon: @Composable (() -> Unit)? = null
+    trailingIcon: @Composable (() -> Unit)? = null,
+    minLines: Int = 1   // US-015: más de 1 = texto de varias líneas (resumen y evaluación)
 ) {
     Column(modifier) {
         Text(label, style = MaterialTheme.typography.labelMedium, color = TextoPrincipal)
@@ -207,7 +208,8 @@ fun SportProTextField(
         OutlinedTextField(
             value = value,
             onValueChange = onValueChange,
-            singleLine = true,
+            singleLine = minLines <= 1,
+            minLines = minLines,
             isError = error != null,
             placeholder = placeholder?.let { { Text(it, color = TextoSecundario) } },
             keyboardOptions = keyboardOptions,

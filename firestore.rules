@@ -9,6 +9,7 @@ rules_version = '2';
 // US-008 (operadores, cronómetro, eventos del partido, observaciones y directorio de la academia)
 // US-010 (lectura en tiempo real de eventos por los miembros de la academia)
 // US-009 (corrección y anulación de eventos con versiones e historial eventHistory)
+// US-015 (resumen del partido con IA: summaries, versión generada en summaryDrafts y evaluación en summaryReviews)
 // Notificaciones: bandeja dentro de la app (base de la US-012).
 // Se amplían en US-016.
 service cloud.firestore {
@@ -1079,6 +1080,133 @@ service cloud.firestore {
 
         allow delete: if false;
       }
+
+      // US-015: resumen del partido con IA: matches/{matchId}/summaries/{n} (n = '1' a '5')
+      // Solo el texto editable / aprobado, el mapa de nombres cortos, el estado y los datos de aprobación.
+      // Lo que generó Gemini va APARTE en summaryDrafts/{n} (solo DT del equipo y ADM): al publicar, la academia
+      // no puede leerlo.
+      // PRIVACIDAD: el texto lleva identificadores ("Jugador #7"); los nombres cortos se ponen al mostrar.
+      // Límites aceptados (plan Spark): las reglas no revisan uno por uno los hechos (no hay bucles), solo su tipo y
+      // tamaño; un máximo menor que 5 desde Remote Config lo aplica la app; que haya un solo PUBLICADO a la vez lo
+      // asegura la app (reemplazo en el mismo lote) y, si hubiera dos, se muestra el último.
+      match /summaries/{n} {
+        // El DT del equipo y el ADM leen todos (el ADM solo consulta). Cualquier miembro activo de la academia lee
+        // solo los PUBLICADOS (la familia consulta con where status == 'PUBLICADO').
+        allow read: if canReviewSummary(get(matchPath(matchId)).data)
+          || (resource.data.status == 'PUBLICADO' && isMemberOf(get(matchPath(matchId)).data.academyId));
+
+        // "Generar resumen": el DT del equipo, con el partido Finalizado. Del 1 al 5 y en orden (el anterior debe
+        // existir), así que no puede haber un sexto. Su versión generada (summaryDrafts/{n}) se crea en la MISMA
+        // transacción. Lecturas: partido, perfil, equipo, el anterior y la versión generada después (5 de 10).
+        allow create: if isDtOfTeam(get(matchPath(matchId)).data.academyId, get(matchPath(matchId)).data.teamId)
+          && get(matchPath(matchId)).data.status == 'FINALIZADO'
+          && n in ['1', '2', '3', '4', '5']
+          && request.resource.data.keys().hasOnly(['number', 'status', 'names', 'text', 'createdBy', 'createdAt',
+               'updatedAt'])
+          && request.resource.data.number == int(n)
+          && (n == '1' || exists(summaryPath(matchId, string(int(n) - 1))))
+          && request.resource.data.status == 'BORRADOR'
+          && request.resource.data.names is map && request.resource.data.names.size() <= 40
+          && request.resource.data.text is string && request.resource.data.text.size() <= 5000
+          && existsAfter(summaryDraftPath(matchId, n))
+          && request.resource.data.createdBy == request.auth.uid
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.updatedAt == request.time;
+
+        // Editar el borrador: solo el DT del equipo, solo el texto (la versión generada no cambia)
+        allow update: if isDtOfTeam(get(matchPath(matchId)).data.academyId, get(matchPath(matchId)).data.teamId)
+          && resource.data.status == 'BORRADOR'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['text', 'updatedAt'])
+          && request.resource.data.text is string && request.resource.data.text.size() <= 5000
+          && request.resource.data.updatedAt == request.time;
+
+        // "Aprobar y publicar": BORRADOR -> PUBLICADO, con la evaluación (summaryReviews/{n}) creada en el MISMO lote.
+        // eventsFingerprint = huella SHA-256 (64 caracteres) de los eventos al aprobar ('Desactualizado').
+        // Lecturas: partido, perfil, equipo y la evaluación antes y después (5 de 10).
+        allow update: if isDtOfTeam(get(matchPath(matchId)).data.academyId, get(matchPath(matchId)).data.teamId)
+          && get(matchPath(matchId)).data.status == 'FINALIZADO'
+          && resource.data.status == 'BORRADOR'
+          && request.resource.data.status == 'PUBLICADO'
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['status', 'text', 'approvedText', 'approvedBy', 'approvedAt', 'eventsFingerprint', 'updatedAt'])
+          && request.resource.data.text is string && request.resource.data.text.size() <= 5000
+          && request.resource.data.approvedText is string
+          && request.resource.data.approvedText.size() > 0 && request.resource.data.approvedText.size() <= 5000
+          && request.resource.data.approvedBy == request.auth.uid
+          && request.resource.data.approvedAt == request.time
+          && request.resource.data.eventsFingerprint is string && request.resource.data.eventsFingerprint.size() == 64
+          && request.resource.data.updatedAt == request.time
+          && !exists(summaryReviewPath(matchId, n))
+          && existsAfter(summaryReviewPath(matchId, n));
+
+        // Reemplazar: el PUBLICADO anterior pasa a REEMPLAZADO solo en el MISMO lote en que otro (replacedBy) pasa
+        // de BORRADOR a PUBLICADO. Lecturas: partido, perfil, equipo y el nuevo antes y después (5 de 10).
+        allow update: if isDtOfTeam(get(matchPath(matchId)).data.academyId, get(matchPath(matchId)).data.teamId)
+          && resource.data.status == 'PUBLICADO'
+          && request.resource.data.status == 'REEMPLAZADO'
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['status', 'replacedBy', 'replacedAt', 'updatedAt'])
+          && request.resource.data.replacedBy in ['1', '2', '3', '4', '5']
+          && request.resource.data.replacedBy != n
+          && get(summaryPath(matchId, request.resource.data.replacedBy)).data.status == 'BORRADOR'
+          && getAfter(summaryPath(matchId, request.resource.data.replacedBy)).data.status == 'PUBLICADO'
+          && request.resource.data.replacedAt == request.time
+          && request.resource.data.updatedAt == request.time;
+
+        allow delete: if false;
+      }
+
+      // US-015: versión GENERADA por Gemini: matches/{matchId}/summaryDrafts/{n} (entrada anónima, tabla E1 -> evento,
+      // hechos, lectura, modelo y versión de la plantilla). APARTE para que la academia no la lea al publicar:
+      // solo la leen el DT del equipo y el ADM. Se crea SOLO en la misma transacción que summaries/{n} (BORRADOR);
+      // nunca se edita ni se borra. Lecturas: partido, perfil, equipo y el resumen antes y después (5 de 10).
+      match /summaryDrafts/{n} {
+        allow read: if canReviewSummary(get(matchPath(matchId)).data);
+
+        allow create: if isDtOfTeam(get(matchPath(matchId)).data.academyId, get(matchPath(matchId)).data.teamId)
+          && get(matchPath(matchId)).data.status == 'FINALIZADO'
+          && n in ['1', '2', '3', '4', '5']
+          && request.resource.data.keys().hasOnly(['number', 'input', 'refs', 'facts', 'reading', 'model',
+               'promptVersion', 'createdBy', 'createdAt'])
+          && request.resource.data.number == int(n)
+          && request.resource.data.input is map
+          && request.resource.data.refs is map && request.resource.data.refs.size() <= 130
+          && request.resource.data.facts is list && request.resource.data.facts.size() <= 60
+          && request.resource.data.reading is string && request.resource.data.reading.size() <= 5000
+          && request.resource.data.model is string && request.resource.data.model.size() > 0
+          && request.resource.data.model.size() <= 60
+          && request.resource.data.promptVersion is int
+          && request.resource.data.createdBy == request.auth.uid
+          && request.resource.data.createdAt == request.time
+          // el resumen n es nuevo y queda creado como BORRADOR en esta misma transacción
+          && !exists(summaryPath(matchId, n))
+          && existsAfter(summaryPath(matchId, n))
+          && getAfter(summaryPath(matchId, n)).data.status == 'BORRADOR';
+
+        allow update, delete: if false;
+      }
+
+      // US-015: evaluación del DT al aprobar (sección 8.7), APARTE para que la familia no la vea.
+      // La leen solo el DT del equipo y el ADM. Se crea solo junto con la aprobación; nunca se edita ni se borra.
+      // Lecturas: partido, perfil, equipo y el resumen antes y después (5 de 10).
+      match /summaryReviews/{n} {
+        allow read: if canReviewSummary(get(matchPath(matchId)).data);
+
+        allow create: if isDtOfTeam(get(matchPath(matchId)).data.academyId, get(matchPath(matchId)).data.teamId)
+          && request.resource.data.keys().hasOnly(['usefulness', 'omissions', 'errors', 'corrections',
+               'reviewedBy', 'reviewedAt'])
+          && request.resource.data.usefulness is int
+          && request.resource.data.usefulness >= 1 && request.resource.data.usefulness <= 5
+          && request.resource.data.omissions is string && request.resource.data.omissions.size() <= 500
+          && request.resource.data.errors is string && request.resource.data.errors.size() <= 500
+          && request.resource.data.corrections is string && request.resource.data.corrections.size() <= 500
+          && request.resource.data.reviewedBy == request.auth.uid
+          && request.resource.data.reviewedAt == request.time
+          && get(summaryPath(matchId, n)).data.status == 'BORRADOR'
+          && getAfter(summaryPath(matchId, n)).data.status == 'PUBLICADO';
+
+        allow update, delete: if false;
+      }
     }
 
     // ---------- US-008: funciones del registro del partido ----------
@@ -1108,6 +1236,25 @@ service cloud.firestore {
       return exists(eventPath(matchId, eventId))
         && getAfter(eventPath(matchId, eventId)).data.version == get(eventPath(matchId, eventId)).data.version + 1
         && getAfter(eventPath(matchId, eventId)).data.status == 'VIGENTE';
+    }
+
+    // ---------- US-015: funciones del resumen con IA ----------
+
+    function summaryPath(matchId, n) {
+      return /databases/$(database)/documents/matches/$(matchId)/summaries/$(n);
+    }
+
+    function summaryDraftPath(matchId, n) {
+      return /databases/$(database)/documents/matches/$(matchId)/summaryDrafts/$(n);
+    }
+
+    function summaryReviewPath(matchId, n) {
+      return /databases/$(database)/documents/matches/$(matchId)/summaryReviews/$(n);
+    }
+
+    // Ven los borradores y la evaluación: el DT del equipo y el ADM (este último solo consulta)
+    function canReviewSummary(m) {
+      return isDtOfTeam(m.academyId, m.teamId) || isAdmOf(m.academyId);
     }
 
     function eventTypePath(academyId, typeId) {

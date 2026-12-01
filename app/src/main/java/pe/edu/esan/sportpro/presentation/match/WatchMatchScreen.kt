@@ -25,7 +25,12 @@ import pe.edu.esan.sportpro.presentation.components.rememberNow
 // y el minuto se actualiza cada segundo. Sin conexión se muestra el último estado conocido (caché del listener).
 // PRIVACIDAD: jugadores con nombre corto; la observación solo la ven el DT, los operadores y el ADM.
 @Composable
-fun WatchMatchScreen(viewModel: LiveMatchViewModel, onBack: () -> Unit, onRecord: () -> Unit) {
+fun WatchMatchScreen(
+    viewModel: LiveMatchViewModel,
+    onBack: () -> Unit,
+    onRecord: () -> Unit,
+    summaryCard: @Composable () -> Unit = {}   // US-015: "Resumen del partido" publicado
+) {
     val state by viewModel.uiState.collectAsState()
     val now by rememberNow(1_000)
     val match = state.match
@@ -79,6 +84,9 @@ fun WatchMatchScreen(viewModel: LiveMatchViewModel, onBack: () -> Unit, onRecord
             Spacer(Modifier.height(16.dp))
             PrimaryButton(if (match.isFinished) "Ver registro del partido" else "Registrar partido", onRecord)
         }
+
+        // US-015: resumen publicado (solo con el partido Finalizado)
+        summaryCard()
 
         Spacer(Modifier.height(20.dp))
         SectionLabel("Cronología")

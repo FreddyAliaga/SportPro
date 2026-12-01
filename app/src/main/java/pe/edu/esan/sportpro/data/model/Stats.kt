@@ -16,8 +16,9 @@ import java.util.Date
 //   goleadores cuadra con el marcador aunque el ADM cree otro tipo que sume goles). Los goles del rival no suman
 //   a ningún jugador. Tarjetas: tipos de fábrica 'tarjeta_amarilla' y 'tarjeta_roja'.
 // - Partido jugado: titular en la alineación, o entró en un 'cambio' vigente de Nosotros.
-// - Asistencia a entrenamientos: depende de la US-005 (aún no hecha). attendancePercent queda en null y la pantalla
-//   dice "Asistencia: disponible cuando se registren entrenamientos" (se completa en el Par 5).
+// - Asistencia a entrenamientos (US-005): attendancePercentOf, con el MISMO rango de fechas del filtro (por la fecha
+//   de la sesión). % = (Presente + Tardanza) / (Presente + Tardanza + Ausente); Justificado no cuenta.
+//   null = "Sin datos" (sin registros o todos Justificado).
 
 // Un partido con lo necesario para calcular: sus eventos y su alineación (null = no se armó)
 data class MatchRecord(val match: Match, val events: List<MatchEvent>, val lineup: Lineup?)
@@ -59,8 +60,12 @@ data class PlayerStats(
     val goals: Int = 0,
     val yellowCards: Int = 0,
     val redCards: Int = 0,
-    val attendancePercent: Int? = null   // US-005 (Par 5); null = aún no hay entrenamientos
+    val attendancePercent: Int? = null   // US-005: null = "Sin datos"
 )
+
+// US-005 · % de asistencia de un jugador en el rango (las sesiones canceladas no tienen asistencia)
+fun attendancePercentOf(playerId: String, records: List<Attendance>, range: DateRange = DateRange.ALL): Int? =
+    attendancePercent(records.filter { it.playerId == playerId && range.contains(it.trainingStartsAt) }.map { it.status })
 
 const val YELLOW_CARD_EVENT_ID = "tarjeta_amarilla"
 const val RED_CARD_EVENT_ID = "tarjeta_roja"

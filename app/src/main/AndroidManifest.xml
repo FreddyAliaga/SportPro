@@ -4,6 +4,8 @@
 
     <!-- ConnectionChecker: saber si hay internet antes de hablar con el servidor -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- US-012: mostrar los push enviados desde la consola de Firebase (Android 13+ pide permiso) -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application
         android:allowBackup="true"
@@ -26,6 +28,26 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- US-012: recibe los push de Firebase Cloud Messaging (solo lo usa Firebase) -->
+        <service
+            android:name=".data.remote.SportProMessagingService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
+
+        <!-- Canal e ícono de los push que Android muestra solo (con la app cerrada o en segundo plano) -->
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_channel_id"
+            android:value="sportpro_avisos" />
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_icon"
+            android:resource="@drawable/ic_stat_sportpro" />
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_color"
+            android:resource="@color/turquesa_push" />
     </application>
 
 </manifest>

@@ -15,6 +15,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Article
+import androidx.compose.material.icons.automirrored.outlined.EventNote
+import androidx.compose.material.icons.outlined.Campaign
 import androidx.compose.material.icons.outlined.Cancel
 import androidx.compose.material.icons.outlined.ConfirmationNumber
 import androidx.compose.material.icons.outlined.EventRepeat
@@ -84,7 +87,7 @@ fun NotificationsScreen(
         if (state.notifications.isEmpty()) {
             Illustration(icon = Icons.Outlined.Notifications, height = 160.dp)
             Spacer(Modifier.height(16.dp))
-            Subtitle("Aún no tienes notificaciones. Aquí verás convocatorias y cambios de tus partidos.")
+            Subtitle("Aún no tienes notificaciones. Aquí verás anuncios, convocatorias y cambios de partidos y entrenamientos.")
             return@SportProScreen
         }
         state.sorted.forEach { notification ->
@@ -139,7 +142,10 @@ private fun NotificationRow(notification: AppNotification, onClick: () -> Unit) 
 private fun iconFor(type: String): ImageVector = when (type) {
     NotificationType.CALLUP -> Icons.Outlined.ConfirmationNumber
     NotificationType.CALLUP_RESPONSE -> Icons.Outlined.MarkChatRead
-    NotificationType.MATCH_RESCHEDULED -> Icons.Outlined.EventRepeat
-    NotificationType.MATCH_CANCELLED -> Icons.Outlined.Cancel
+    NotificationType.MATCH_RESCHEDULED, NotificationType.TRAINING_CHANGED -> Icons.Outlined.EventRepeat
+    NotificationType.MATCH_CANCELLED, NotificationType.TRAINING_CANCELLED -> Icons.Outlined.Cancel
+    NotificationType.TRAINING_NEW -> Icons.AutoMirrored.Outlined.EventNote
+    NotificationType.ANNOUNCEMENT -> Icons.Outlined.Campaign
+    NotificationType.SUMMARY_PUBLISHED -> Icons.AutoMirrored.Outlined.Article
     else -> Icons.Outlined.Notifications
 }

@@ -93,6 +93,27 @@ Están como issues #1 a #16 en el GitHub Project **"SportPro – Historias de Us
 - La US-002 (partiendo del trabajo de Leopoldo) y la US-003 las desarrolla Freddy (acordado en octubre 2026).
 - Osmar: US-004 Mensualidades · US-006 Convocatoria y alineación · US-011 Estadísticas · US-014 Avisos de pruebas.
 
+### US-013 / US-014 (rama feature/US-013-US-014-comunidad-avisos, diciembre 2026)
+- Comunidad: `communityPosts/{id}` (+ `comments`, `likes/{uid}`), feed en dos pestañas "Mi academia" / "Pública",
+  de 20 en 20 con `startAfter`, siempre `status == 'VISIBLE'`. 'Pública' = usuarios verificados de todas las academias.
+  Verificado (RN-017) = `communityUser()` = `activeUser()` (US-012) + `email_verified`.
+- Eliminar = `ELIMINADO` con texto vacío; único borrado físico: quitar un "Me gusta". La regla solo acepta `kind 'TEXTO'`.
+- Celular/correo: mismo patrón en la app (`CONTACT_PATTERN`) y en la regla (`communityContactPattern`).
+- Reportes: `reportCases/{POST_p | COMMENT_p_c | AVISO_a}` (academyId del AUTOR) + `reports/{uid}` + `actions/{id}`;
+  contador único `reportCount` en el contenido, en transacción; con 3 → `OCULTO`. Bandeja "Reportes" del ADM
+  (`ModerationRepository`): restaurar (contador a 0), mantener oculto, eliminar, bloquear; el ADM autor solo elimina.
+- Bloqueo: `communityBlocks/{uid}` con `active` (nunca se borra) + `actions/{id}`; el ADM puede quitarlo.
+- Avisos (US-014): `trialNotices/{id}`; publican ADM/DT de academia con `verified == true` (se marca en la consola);
+  contacto = `institutionalEmail` copiado; vigencia futura, ≤ fecha de la prueba y ≤ 90 días; la app trae todos los
+  vigentes y filtra en el teléfono (`filterTrials`).
+- La regla de lectura de `trialNotices` no compara `validUntil` con `request.time` (reloj atrasado = permiso
+  denegado): ocultar los vencidos lo hace la consulta de la app. Ciudad y distrito también pasan el patrón de contacto.
+- Límites aceptados: un comentario lo modera el ADM de la academia de QUIEN COMENTA (si es de otra academia, tu ADM no
+  lo modera; solo se oculta con 3 reportes). Un `reportCases/{id}` lo puede leer (get) cualquier usuario verificado que
+  conozca su ID; no revela quién reportó ni el motivo (eso está en `reports/{uid}`). Listarlos es solo para el ADM.
+- El resumen con IA (US-015) se conectará a la comunidad después de unir esa rama, forzado a visibilidad ACADEMIA.
+- Índices: ver README (communityPosts ×2, comments, trialNotices, reportCases).
+
 ### Estado de las historias (noviembre 2026)
 - **Hechas:** US-001, US-002, US-003, US-006, US-007, base de US-012 (bandeja de notificaciones en la app),
   US-008 (registro en vivo, operadores, sin conexión), US-010 (marcador y cronología en tiempo real),

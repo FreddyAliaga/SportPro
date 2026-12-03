@@ -14,7 +14,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import pe.edu.esan.sportpro.data.model.Attendance
 import pe.edu.esan.sportpro.data.model.DateRange
+import pe.edu.esan.sportpro.data.model.attendancePercentOf
 import pe.edu.esan.sportpro.data.model.MatchRecord
 import pe.edu.esan.sportpro.data.model.Player
 import pe.edu.esan.sportpro.data.model.PlayerPick
@@ -31,6 +33,7 @@ import pe.edu.esan.sportpro.data.remote.AcademyRepository
 import pe.edu.esan.sportpro.data.remote.MatchEventRepository
 import pe.edu.esan.sportpro.data.remote.MatchRepository
 import pe.edu.esan.sportpro.data.remote.PlayerRepository
+import pe.edu.esan.sportpro.data.remote.TrainingRepository
 
 // Filtro de fechas sencillo
 enum class StatsRange { ALL, LAST_MONTH, CUSTOM }
@@ -56,6 +59,8 @@ data class StatsUiState(
     val teamId: String = "",
     val roster: List<Player> = emptyList(),   // DT y ADM: plantel del equipo (para listar a todos)
     val records: List<MatchRecord> = emptyList(),
+    // US-005: asistencia a entrenamientos (DT y ADM: la del equipo; PAD/JUG: la de su jugador)
+    val attendance: List<Attendance> = emptyList(),
     val loading: Boolean = false,
     val loaded: Boolean = false,
     val rangeOption: StatsRange = StatsRange.ALL,
@@ -79,7 +84,7 @@ data class StatsUiState(
     val teamStats: TeamStats get() = teamStatsOf(records, appliedRange)
 
     val personalStats: PlayerStats? get() =
-        if (personalPlayerId.isEmpty()) null else playerStatsOf(personalPlayerId, records, appliedRange)
+        if (personalPlayerId.isEmpty()) null else statsOf(personalPlayerId)
 
     // Plantel activo + quien jugó en el rango aunque ya no esté (retirado o trasladado)
     val playerRows: List<PlayerStatsRow>
@@ -87,9 +92,14 @@ data class StatsUiState(
             val picks = linkedMapOf<String, String>()
             roster.filter { it.active }.forEach { picks[it.id] = it.shortName }
             playersInRecords(records, appliedRange).forEach { picks.putIfAbsent(it.playerId, it.playerName) }
-            return picks.map { (id, name) -> PlayerStatsRow(PlayerPick(id, name), playerStatsOf(id, records, appliedRange)) }
+            return picks.map { (id, name) -> PlayerStatsRow(PlayerPick(id, name), statsOf(id)) }
                 .sortedWith(compareByDescending<PlayerStatsRow> { it.stats.played }.thenBy { it.player.playerName.lowercase() })
         }
+
+    // Partidos (US-011) + % de asistencia con el MISMO rango de fechas (US-005)
+    private fun statsOf(playerId: String): PlayerStats =
+        playerStatsOf(playerId, records, appliedRange)
+            .copy(attendancePercent = attendancePercentOf(playerId, attendance, appliedRange))
 }
 
 class StatsViewModel : ViewModel() {
@@ -99,6 +109,7 @@ class StatsViewModel : ViewModel() {
 
     private var jobs: List<Job> = emptyList()
     private var rosterJob: Job? = null
+    private var attendanceJob: Job? = null
     private var loadJob: Job? = null
     private var startedKey = ""
 
@@ -141,6 +152,10 @@ class StatsViewModel : ViewModel() {
         if (personalId.isNotEmpty()) {
             // El equipo del jugador sale de su perfil (también si lo trasladaron)
             list += listen("jugador", PlayerRepository.playerFlow(personalId)) { state, player -> state.copy(player = player) }
+            // US-005: su historial de asistencia (la regla revisa que sea su apoderado o él mismo)
+            list += listen("asistencia", TrainingRepository.playerAttendanceFlow(personalId)) { state, attendance ->
+                state.copy(attendance = attendance)
+            }
         }
         jobs = list
         if (profile.role == "DT") selectTeam(profile.teamId)
@@ -151,6 +166,8 @@ class StatsViewModel : ViewModel() {
         jobs = emptyList()
         rosterJob?.cancel()
         rosterJob = null
+        attendanceJob?.cancel()
+        attendanceJob = null
         loadJob?.cancel()
         loadJob = null
         startedKey = ""
@@ -188,11 +205,21 @@ class StatsViewModel : ViewModel() {
         val profile = state.profile ?: return
         if (teamId.isEmpty()) return
         if (teamId == state.teamId && (state.loading || state.loaded)) return
-        _uiState.update { it.copy(teamId = teamId, records = emptyList(), roster = emptyList(), loaded = false) }
+        _uiState.update {
+            it.copy(teamId = teamId, records = emptyList(), roster = emptyList(), loaded = false,
+                attendance = if (state.isPersonal) it.attendance else emptyList())
+        }
         // DT y ADM listan el plantel; el apoderado y el jugador no lo necesitan (ni lo pueden leer)
         rosterJob?.cancel()
+        attendanceJob?.cancel()
         rosterJob = if (!state.isPersonal) {
             listen("plantel", PlayerRepository.teamPlayersFlow(profile.academyId, teamId)) { s, players -> s.copy(roster = players) }
+        } else null
+        // US-005: asistencia del equipo (DT y ADM)
+        attendanceJob = if (!state.isPersonal) {
+            listen("asistencia", TrainingRepository.teamAttendanceFlow(profile.academyId, teamId)) { s, attendance ->
+                if (s.teamId == teamId) s.copy(attendance = attendance) else s
+            }
         } else null
         load()
     }
@@ -201,12 +228,15 @@ class StatsViewModel : ViewModel() {
     private fun clearTeam() {
         rosterJob?.cancel()
         rosterJob = null
+        attendanceJob?.cancel()
+        attendanceJob = null
         loadJob?.cancel()
         loadJob = null
         _uiState.update {
             it.copy(
-                teamId = "", records = emptyList(), roster = emptyList(), loading = false, loaded = false,
-                loadErrors = it.loadErrors - "partidos" - "plantel"
+                teamId = "", records = emptyList(), roster = emptyList(), attendance = emptyList(),
+                loading = false, loaded = false,
+                loadErrors = it.loadErrors - "partidos" - "plantel" - "asistencia"
             )
         }
     }

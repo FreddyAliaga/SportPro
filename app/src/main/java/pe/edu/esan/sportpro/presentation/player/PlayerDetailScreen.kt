@@ -74,7 +74,8 @@ fun PlayerDetailScreen(
     onInvitationCreated: () -> Unit,
     onTransferred: () -> Unit,
     onEditPrivate: (() -> Unit)? = null,
-    onStats: ((String) -> Unit)? = null   // US-011: el apoderado ve las estadísticas de SU jugador
+    onStats: ((String) -> Unit)? = null,   // US-011: el apoderado ve las estadísticas de SU jugador
+    onAttendance: ((String) -> Unit)? = null   // US-005: historial de asistencia (DT, ADM, su apoderado o él mismo)
 ) {
     val state by viewModel.uiState.collectAsState()
     val player = state.player
@@ -149,6 +150,16 @@ fun PlayerDetailScreen(
         if (onStats != null && state.profile?.role == "PAD" && uid in player.guardianIds) {
             Spacer(Modifier.height(12.dp))
             SecondaryButton("Estadísticas", { onStats(player.id) })
+        }
+
+        // US-005 (criterio 4): el DT del equipo y el ADM ven la de cualquier jugador; el apoderado la de SUS jugadores;
+        // el jugador mayor la suya (la regla revisa con el jugador real)
+        val role = state.profile?.role
+        val canSeeAttendance = state.canManage || (role == "PAD" && uid in player.guardianIds) ||
+            (role == "JUG" && player.userId == uid)
+        if (onAttendance != null && canSeeAttendance) {
+            Spacer(Modifier.height(12.dp))
+            SecondaryButton("Historial de asistencia", { onAttendance(player.id) })
         }
 
         if (state.canManage && state.turnedAdult && !player.hasAccount && player.active) {

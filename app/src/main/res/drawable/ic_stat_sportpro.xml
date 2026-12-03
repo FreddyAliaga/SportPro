@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- US-012 · Ícono pequeño (blanco) de los push de SportPro: un balón sencillo -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Contorno del balón -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M12,2A10,10 0,1 0,22 12A10,10 0,0 0,12 2ZM12,4A8,8 0,1 1,4 12A8,8 0,0 1,12 4Z" />
+    <!-- Pentágono del centro -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M12,8L15.8,10.8L14.35,15.2L9.65,15.2L8.2,10.8Z" />
+</vector>

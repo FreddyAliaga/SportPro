@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import pe.edu.esan.sportpro.data.model.PlayerStats
 import pe.edu.esan.sportpro.data.model.TeamStats
+import pe.edu.esan.sportpro.data.model.attendancePercentText
 import pe.edu.esan.sportpro.presentation.components.DateVisualTransformation
 import pe.edu.esan.sportpro.presentation.components.ErrorBox
 import pe.edu.esan.sportpro.presentation.components.InfoBox
@@ -44,13 +45,16 @@ import pe.edu.esan.sportpro.ui.theme.BordeSuave
 import pe.edu.esan.sportpro.ui.theme.TextoPrincipal
 import pe.edu.esan.sportpro.ui.theme.TextoSecundario
 
-const val ATTENDANCE_PENDING_TEXT = "Asistencia: disponible cuando se registren entrenamientos"
+// US-005: cómo se calcula el % de asistencia (decisión de Freddy)
+const val ATTENDANCE_RULE_TEXT =
+    "Asistencia: Presente y Tardanza cuentan como asistió; Justificado no se cuenta. Usa las mismas fechas del filtro."
 
 // US-011 · "Estadísticas" (DT y ADM), "Mis estadísticas" (JUG mayor) y las de un jugador del apoderado.
 // Solo partidos FINALIZADOS y eventos VIGENTES; filtro de fechas "Todo", "Último mes" y "Personalizado".
+// US-005: cada jugador muestra su % de asistencia en las mismas fechas; PAD/JUG pueden abrir su historial.
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun StatsScreen(viewModel: StatsViewModel, onBack: () -> Unit) {
+fun StatsScreen(viewModel: StatsViewModel, onBack: () -> Unit, onAttendance: (String) -> Unit = {}) {
     val state by viewModel.uiState.collectAsState()
     val profile = state.profile
     val playerName = state.player?.shortName.orEmpty()
@@ -155,8 +159,6 @@ fun StatsScreen(viewModel: StatsViewModel, onBack: () -> Unit) {
         when (state.tab) {
             StatsTab.TEAM -> TeamStatsSection(state.teamStats)
             StatsTab.PLAYERS -> {
-                InfoBox { Text(ATTENDANCE_PENDING_TEXT, color = TextoPrincipal, fontSize = 14.sp, fontWeight = FontWeight.Bold) }
-                Spacer(Modifier.height(12.dp))
                 val rows = state.playerRows
                 if (rows.isEmpty()) Subtitle("Aún no hay jugadores en este equipo.")
                 rows.forEach { row ->
@@ -166,8 +168,10 @@ fun StatsScreen(viewModel: StatsViewModel, onBack: () -> Unit) {
             }
             StatsTab.PLAYER -> state.personalStats?.let { stats ->
                 PlayerStatsCard(playerName.ifEmpty { "Jugador" }, stats)
-                Spacer(Modifier.height(10.dp))
-                InfoBox { Text(ATTENDANCE_PENDING_TEXT, color = TextoPrincipal, fontSize = 14.sp, fontWeight = FontWeight.Bold) }
+                state.player?.let { player ->
+                    Spacer(Modifier.height(4.dp))
+                    TextLink("Ver historial de asistencia") { onAttendance(player.id) }
+                }
             } ?: Subtitle("No encontramos al jugador.")
         }
         Spacer(Modifier.height(16.dp))
@@ -177,6 +181,8 @@ fun StatsScreen(viewModel: StatsViewModel, onBack: () -> Unit) {
             color = TextoSecundario,
             fontSize = 13.sp
         )
+        Spacer(Modifier.height(4.dp))
+        Text(ATTENDANCE_RULE_TEXT, color = TextoSecundario, fontSize = 13.sp)
         Spacer(Modifier.height(12.dp))
     }
 }
@@ -234,6 +240,13 @@ private fun PlayerStatsCard(name: String, stats: PlayerStats) {
             StatNumber("Amarillas", stats.yellowCards, Modifier.weight(1f))
             StatNumber("Rojas", stats.redCards, Modifier.weight(1f))
         }
+        // US-005: % de asistencia a entrenamientos en las mismas fechas
+        Text(
+            "Asistencia a entrenamientos: ${attendancePercentText(stats.attendancePercent)}",
+            fontWeight = FontWeight.Bold,
+            fontSize = 14.sp,
+            color = TextoPrincipal
+        )
     }
 }
 

@@ -14,7 +14,7 @@ Responsable de este repositorio: **Freddy Aliaga** (FreddyAliaga). Equipo: Leopo
 - Kotlin 2.2.10 · AGP 9.4.0 · Gradle 9.6.0 · Java 11 · compileSdk/targetSdk 37 · **minSdk 34**
 - Jetpack Compose (BoM 2026.02.01) + Material 3 + material-icons-extended · Navigation Compose 2.10.1 · Coil 2.7.0
 - lifecycle-viewmodel-compose 2.11.0
-- Firebase BoM 34.19.0: firebase-auth, firebase-firestore · plugin google-services 4.5.0
+- Firebase BoM 34.19.0: firebase-auth, firebase-firestore, firebase-messaging (US-012, sin versión propia) · plugin google-services 4.5.0
 - Versiones en `gradle/libs.versions.toml`.
 
 ## Arquitectura (MVVM, lo exige el curso)
@@ -32,6 +32,11 @@ Responsable de este repositorio: **Freddy Aliaga** (FreddyAliaga). Equipo: Leopo
     (`ConnectionChecker`), porque la regla lo compara con la hora del servidor.
   - `AcademyRepository.publishMyMemberEntry`: cada usuario activo publica su ficha del directorio
     `academies/{id}/members/{uid}` (nombre, rol y estado) al iniciar sesión; si no hay conexión se envía después.
+  - US-005: la **asistencia** (`TrainingRepository.markAttendance`) se escribe con `set()` sin `await()` para que el DT
+    la marque sin conexión ("Pendiente de sincronizar" con `hasPendingWrites`; si la regla la rechaza, aviso con
+    `addOnFailureListener`). Ventana (RN-007): `clientMarkedAt` entre el inicio REAL de la sesión y 48 h después; el
+    servidor la acepta hasta 7 días después del inicio. Sesiones y ejercicios sí usan transacción + `await()`.
+  - US-012: `PushTokenRepository` guarda y borra el token de FCM sin esperar al servidor.
 - El marcador (`scoreOf`) y el minuto (`Match.currentMinute`) están en `data/model` para que los usen US-009 y US-011.
 - US-009: **corregir y anular** eventos SÍ exige conexión y usa **transacción** (`MatchEventRepository.correctEvent` /
   `voidEvent`): lee la versión del evento y, si cambió desde que se abrió el formulario, no se aplica ("Tu corrección
@@ -45,7 +50,7 @@ Responsable de este repositorio: **Freddy Aliaga** (FreddyAliaga). Equipo: Leopo
   La regla no acepta correcciones vacías (debe cambiar un campo o la observación).
 - US-011: las estadísticas se calculan con funciones puras en `data/model/Stats.kt` (`teamStatsOf`, `playerStatsOf`),
   con pruebas JUnit en `app/src/test` (`gradlew testDebugUnitTest`). Goles del jugador = eventos VIGENTES que afectan
-  el marcador, de Nosotros y con ese jugador. La asistencia (US-005) queda en `attendancePercent = null`.
+  el marcador, de Nosotros y con ese jugador. La asistencia (US-005) llena `attendancePercent` (null = "Sin datos").
 - Límites conocidos de US-009 / US-011 (aceptados, plan Spark):
   - Las reglas de US-010 dejan leer los eventos a todos los miembros de la academia (también los anulados).
     Ocultar los anulados y el historial a la familia y limitar las estadísticas individuales (el apoderado solo ve
@@ -56,6 +61,41 @@ Responsable de este repositorio: **Freddy Aliaga** (FreddyAliaga). Equipo: Leopo
     con el equipo anterior.
   - "Partido jugado" exige ser titular o entrar por un 'cambio': en un partido sin alineación, un jugador que no
     entró por cambio no suma partido jugado (sus goles y tarjetas sí cuentan).
+- US-005 (decisiones de Freddy, 30/11):
+  - Biblioteca `academies/{a}/exercises/{e}`: la leen DT y ADM; el DT edita solo los que creó, el ADM todos; se
+    desactivan, nunca se borran. Sesiones `trainings/{t}` (colección raíz): solo el DT del equipo crea, edita
+    (horario/lugar/objetivo/ejercicios) o cancela (`status "CANCELADA"`), y solo ANTES del inicio; el ADM consulta.
+    Los ejercicios de la sesión son copias (`exerciseId`, `name`, `durationMin`, máx. 20); la duración total NO se
+    guarda (`totalMinutes`).
+  - Asistencia `trainings/{t}/attendance/{playerId}` SIN `guardianIds` ni cuenta del jugador: la familia lee por ID o
+    con `collectionGroup('attendance').where(playerId == X)` y la regla usa `isFamily(get(player))`. PAD/JUG nunca
+    piden la lista completa de una sesión. Solo el DT del equipo marca; no se marca en sesiones canceladas.
+  - % = (Presente + Tardanza) / (Presente + Tardanza + Ausente); Justificado fuera; sin registros o todo Justificado =
+    "Sin datos" (`attendancePercent`, `monthlyAttendance` en `Training.kt`; `attendancePercentOf` en `Stats.kt`, con el
+    mismo rango de fechas del filtro de Estadísticas).
+- US-012 (decisiones de Freddy, 30/11):
+  - Anuncios `announcements/{id}`: el DT publica a su equipo o a toda la academia; por categoría solo el ADM. Un anuncio
+    de equipo/categoría llega a la familia de los jugadores activos, al DT de cada equipo y al ADM (nunca a quien
+    publica). `recipientUids` sirve SOLO para leer; la regla de cada aviso revisa al destinatario REAL (jugador activo +
+    `guardianIds`/`userId`, o perfil activo de DT/ADM de la academia y del alcance). Publicar exige conexión.
+  - Notificaciones: un `allow create` por grupo de tipos (partido, sesión, anuncio, resumen) con `validNoticeBase`.
+    IDs fijos: `ANUNCIO_{annId}_{uid}`, `SESION_NUEVA_{t}_{uid}`, `SESION_CAMBIO_{t}_{uid}_{ms}`,
+    `SESION_CANCELADA_{t}_{uid}`, `RESUMEN_PUBLICADO_{matchId}_{uid}_{n}`. Lotes: 10 (partido), 8 (sesión y resumen),
+    15 (anuncio; 12 por categoría) para no pasar las 20 lecturas de las reglas. Textos: "Nuevo anuncio de <equipo>" +
+    el título (nunca el mensaje), y sesiones sin asistencia ni nombres.
+  - "Resumen publicado" (US-015): el tipo, el texto (`summaryPublishedNotice`) y la regla ya están; al unir la US-015,
+    `SummaryViewModel` (después de "Aprobar y publicar") llama a `NotificationRepository.send(..., summaryPublishedNotice(match, n),
+    ..., CHUNK_SUMMARY)` con `recipientsOf(player)` de los jugadores activos del equipo.
+  - FCM: `firebase-messaging`, `SportProMessagingService` (exported=false), canal `sportpro_avisos`, permiso
+    POST_NOTIFICATIONS con explicación previa (`PushPermissionCard`), token en `users/{uid}/fcmTokens/{token}` (solo
+    su dueño lo lee y escribe; se borra al cerrar sesión). El token sale en Logcat (`SportProPush`) solo en debug.
+- Límites conocidos de US-005 / US-012 (aceptados, plan Spark):
+  - Las sesiones (fecha, lugar, objetivo y ejercicios) las lee toda la academia, igual que los partidos.
+  - La regla no verifica que la duración de cada ejercicio copiado coincida con la biblioteca.
+  - DT y ADM ven la asistencia por el **equipo actual** del jugador (como las estadísticas).
+  - "Toda la academia" usa el directorio `members`: solo llega a quien ya inició sesión con la app actual. Un DT que
+    publica a su equipo no ve a otro DT de ese mismo equipo (el ADM sí).
+  - Sin servidor, los push automáticos no existen: los avisos van a la bandeja; los push se envían desde la consola.
 
 ## Firebase: SOLO plan gratuito (Spark) – restricción del profesor
 - Proyecto `sportpro-841f9`. Firestore en `southamerica-east1`, **modo producción** con reglas en `firestore.rules` (se publican desde la consola).
@@ -114,15 +154,20 @@ Están como issues #1 a #16 en el GitHub Project **"SportPro – Historias de Us
 - El resumen con IA (US-015) se conectará a la comunidad después de unir esa rama, forzado a visibilidad ACADEMIA.
 - Índices: ver README (communityPosts ×2, comments, trialNotices, reportCases).
 
-### Estado de las historias (noviembre 2026)
-- **Hechas:** US-001, US-002, US-003, US-006, US-007, base de US-012 (bandeja de notificaciones en la app),
+### Estado de las historias (diciembre 2026)
+- **Hechas:** US-001, US-002, US-003, US-006, US-007,
   US-008 (registro en vivo, operadores, sin conexión), US-010 (marcador y cronología en tiempo real),
-  US-009 (corrección y anulación con historial) y US-011 (estadísticas; la asistencia llega con US-005).
-- **Pendientes:** US-004, US-005, US-012 (anuncios), US-013, US-014, US-015, US-016.
+  US-009 (corrección y anulación con historial), US-011 (estadísticas, con la asistencia de US-005),
+  US-005 (entrenamientos, biblioteca y asistencia), US-012 (anuncios, bandeja y avisos de sesiones; **parcial**: los
+  push se envían desde la consola y el aviso de "resumen publicado" espera a la US-015), US-013 (comunidad y
+  moderación) y US-014 (avisos de pruebas).
+- **Pendientes:** US-004, US-015 (en su rama), US-016.
 
 ## Índices de Firestore (se crean en la consola)
 - Grupo de colecciones `eventHistory`: `academyId` ascendente + `changedAt` descendente (consulta del ADM
   "Correcciones y anulaciones", US-009). Ver README.
+- Grupo de colecciones `attendance` (US-005): `academyId` ↑ + `teamId` ↑ + `trainingStartsAt` ↓ (DT y ADM) y
+  `playerId` ↑ + `trainingStartsAt` ↓ (apoderado y jugador mayor).
 
 ## Datos de prueba en Firestore
 - Los códigos de invitación se crean desde la app: los de DT, el ADM en "Usuarios e invitaciones" (US-002); los PAD/JUG,

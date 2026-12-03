@@ -62,6 +62,7 @@ import kotlinx.coroutines.launch
 import pe.edu.esan.sportpro.data.model.UserProfile
 import pe.edu.esan.sportpro.presentation.components.Illustration
 import pe.edu.esan.sportpro.presentation.components.PrimaryButton
+import pe.edu.esan.sportpro.presentation.components.PushPermissionCard
 import pe.edu.esan.sportpro.presentation.components.SportProScreen
 import pe.edu.esan.sportpro.presentation.components.Subtitle
 import pe.edu.esan.sportpro.presentation.components.Title
@@ -84,8 +85,10 @@ fun sectionsFor(role: String): List<HomeSection> = when (role) {
         HomeSection("invitaciones", "Usuarios e invitaciones", "US-002", Icons.Outlined.ConfirmationNumber),
         HomeSection("catalogo", "Catálogo de eventos", "US-007", Icons.AutoMirrored.Outlined.ListAlt),
         HomeSection("partidos", "Partidos", "US-006", Icons.Outlined.SportsSoccer),   // solo lectura
+        HomeSection("entrenamientos", "Entrenamientos", "US-005", Icons.AutoMirrored.Outlined.EventNote),   // solo lectura
         HomeSection("correcciones", "Correcciones y anulaciones", "US-009", Icons.Outlined.History),   // solo lectura
         HomeSection("estadisticas", "Estadísticas", "US-011", Icons.Outlined.BarChart),
+        HomeSection("anuncios", "Anuncios", "US-012", Icons.Outlined.Campaign),
         HomeSection("mensualidades", "Mensualidades", "US-004", Icons.Outlined.Payments),
         HomeSection("avisos", "Avisos de pruebas", "US-014", Icons.Outlined.PersonSearch),
         HomeSection("comunidad", "Comunidad", "US-013", Icons.Outlined.Forum),
@@ -107,6 +110,7 @@ fun sectionsFor(role: String): List<HomeSection> = when (role) {
         HomeSection("convocatorias", "Convocatorias", "US-006", Icons.Outlined.ConfirmationNumber),
         HomeSection("entrenamientos", "Entrenamientos", "US-005", Icons.AutoMirrored.Outlined.EventNote),
         HomeSection("partidos", "Partidos", "US-010", Icons.Outlined.SportsSoccer),
+        HomeSection("anuncios", "Anuncios", "US-012", Icons.Outlined.Campaign),
         HomeSection("mensualidades", "Mensualidades", "US-004", Icons.Outlined.Payments),
         HomeSection("comunidad", "Comunidad", "US-013", Icons.Outlined.Forum),
         HomeSection("avisos", "Avisos de pruebas", "US-014", Icons.Outlined.PersonSearch),
@@ -117,6 +121,7 @@ fun sectionsFor(role: String): List<HomeSection> = when (role) {
         HomeSection("entrenamientos", "Entrenamientos", "US-005", Icons.AutoMirrored.Outlined.EventNote),
         HomeSection("partidos", "Partidos", "US-010", Icons.Outlined.SportsSoccer),
         HomeSection("estadisticas", "Mis estadísticas", "US-011", Icons.Outlined.BarChart),
+        HomeSection("anuncios", "Anuncios", "US-012", Icons.Outlined.Campaign),
         HomeSection("mensualidades", "Mis mensualidades", "US-004", Icons.Outlined.Payments),
         HomeSection("comunidad", "Comunidad", "US-013", Icons.Outlined.Forum),
         HomeSection("avisos", "Avisos de pruebas", "US-014", Icons.Outlined.PersonSearch),
@@ -222,6 +227,9 @@ fun HomeScreen(
                     CircularProgressIndicator(color = Turquesa)
                 }
             } else {
+                // US-012: explica para qué sirven los push antes de pedir el permiso de Android 13+
+                PushPermissionCard()
+                Spacer(Modifier.height(16.dp))
                 Text("ACCESOS RÁPIDOS", fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, color = TextoSobreSuave)
                 Spacer(Modifier.height(10.dp))
 

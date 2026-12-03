@@ -49,6 +49,19 @@ import pe.edu.esan.sportpro.presentation.trial.TrialDetailScreen
 import pe.edu.esan.sportpro.presentation.trial.TrialFormScreen
 import pe.edu.esan.sportpro.presentation.trial.TrialListScreen
 import pe.edu.esan.sportpro.presentation.trial.TrialViewModel
+import pe.edu.esan.sportpro.data.model.NotificationType
+import pe.edu.esan.sportpro.presentation.announcement.AnnouncementDetailScreen
+import pe.edu.esan.sportpro.presentation.announcement.AnnouncementFormScreen
+import pe.edu.esan.sportpro.presentation.announcement.AnnouncementViewModel
+import pe.edu.esan.sportpro.presentation.announcement.AnnouncementsScreen
+import pe.edu.esan.sportpro.presentation.training.AttendanceHistoryScreen
+import pe.edu.esan.sportpro.presentation.training.AttendanceHistoryViewModel
+import pe.edu.esan.sportpro.presentation.training.ExerciseFormScreen
+import pe.edu.esan.sportpro.presentation.training.ExerciseLibraryScreen
+import pe.edu.esan.sportpro.presentation.training.TrainingDetailScreen
+import pe.edu.esan.sportpro.presentation.training.TrainingFormScreen
+import pe.edu.esan.sportpro.presentation.training.TrainingListScreen
+import pe.edu.esan.sportpro.presentation.training.TrainingViewModel
 import pe.edu.esan.sportpro.presentation.notification.NotificationViewModel
 import pe.edu.esan.sportpro.presentation.notification.NotificationsScreen
 import pe.edu.esan.sportpro.presentation.match.CorrectionsScreen
@@ -101,6 +114,11 @@ fun AppNavGraph() {
     val liveMatchViewModel: LiveMatchViewModel = viewModel()
     // Base de la US-012: bandeja de notificaciones dentro de la app (todos los roles)
     val notificationViewModel: NotificationViewModel = viewModel()
+    // US-005: entrenamientos, biblioteca de ejercicios y asistencia (y el historial de asistencia de un jugador)
+    val trainingViewModel: TrainingViewModel = viewModel()
+    val attendanceHistoryViewModel: AttendanceHistoryViewModel = viewModel()
+    // US-012: anuncios internos
+    val announcementViewModel: AnnouncementViewModel = viewModel()
     // US-009: correcciones y anulaciones de los últimos 30 días (ADM)
     val correctionsViewModel: CorrectionsViewModel = viewModel()
     // US-011: estadísticas por jugador y por equipo
@@ -123,6 +141,10 @@ fun AppNavGraph() {
         matchViewModel.stop()
         callupViewModel.stop()
         liveMatchViewModel.stop()
+        trainingViewModel.stop()               // US-005
+        attendanceHistoryViewModel.stop()
+        announcementViewModel.stop()           // US-012
+        notificationViewModel.signOutPush()    // US-012: borra el token de FCM ANTES de salir de Firebase Auth
         loginViewModel.signOut()
         registerViewModel.signOutAndReset()
     }
@@ -278,6 +300,8 @@ fun AppNavGraph() {
                         "partidos" -> navController.navigate("matches")
                         "correcciones" -> navController.navigate("corrections")      // US-009 (ADM)
                         "estadisticas" -> navController.navigate("stats")            // US-011 (DT, ADM y JUG)
+                        "entrenamientos" -> navController.navigate("trainings")      // US-005 (todos; ADM solo lectura)
+                        "anuncios" -> navController.navigate("announcements")        // US-012 (todos)
                         "comunidad" -> navController.navigate("community")           // US-013 (todos)
                         "moderacion" -> navController.navigate("moderation")         // US-013 (ADM: reportes)
                         "avisos" -> navController.navigate("trials")                 // US-014 (todos)
@@ -453,7 +477,8 @@ fun AppNavGraph() {
                     playerViewModel.startEditPrivate()
                     navController.navigate("player_private")
                 },
-                onStats = { playerId -> navController.navigate("stats?playerId=$playerId") }   // US-011 (PAD)
+                onStats = { playerId -> navController.navigate("stats?playerId=$playerId") },   // US-011 (PAD)
+                onAttendance = { playerId -> navController.navigate("attendance/$playerId") }   // US-005
             )
         }
 
@@ -476,7 +501,11 @@ fun AppNavGraph() {
                 }
             }
             val back = backClearingMessages(navController) {}
-            StatsScreen(viewModel = statsViewModel, onBack = back)
+            StatsScreen(
+                viewModel = statsViewModel,
+                onBack = back,
+                onAttendance = { id -> navController.navigate("attendance/$id") }   // US-005 (PAD y JUG)
+            )
         }
         composable("player_private") {
             StartPlayers(loginViewModel, playerViewModel)
@@ -753,9 +782,14 @@ fun AppNavGraph() {
                 viewModel = notificationViewModel,
                 onBack = back,
                 onOpen = { notification ->
-                    // Abre la pantalla relacionada: el partido (DT y ADM) o "Convocatorias" (PAD y JUG)
+                    // Abre la pantalla relacionada: el anuncio (US-012), la sesión (US-005), el partido (DT y ADM;
+                    // también el resumen publicado de la US-015) o "Convocatorias" (PAD y JUG)
                     when {
+                        notification.announcementId.isNotEmpty() -> navController.navigate("announcement/${notification.announcementId}")
+                        notification.trainingId.isNotEmpty() -> navController.navigate("training/${notification.trainingId}")
                         notification.matchId.isEmpty() -> Unit
+                        notification.type == NotificationType.SUMMARY_PUBLISHED && profile?.role in listOf("PAD", "JUG") ->
+                            navController.navigate("match/${notification.matchId}/watch")
                         profile?.role in listOf("DT", "ADM") -> navController.navigate("match/${notification.matchId}")
                         profile?.role in listOf("PAD", "JUG") -> navController.navigate("callups")
                     }
@@ -851,6 +885,117 @@ fun AppNavGraph() {
             val noticeId = backStackEntry.arguments?.getString("noticeId").orEmpty()
             val back = backClearingMessages(navController, trialViewModel::clearMessages)
             TrialDetailScreen(viewModel = trialViewModel, noticeId = noticeId, onBack = back)
+        }
+
+        // ---------- US-005 · Entrenamientos (DT crea y marca asistencia; ADM solo lectura; PAD y JUG consultan) ----------
+        composable("trainings") {
+            StartTrainings(loginViewModel, trainingViewModel)
+            val back = backClearingMessages(navController, trainingViewModel::clearMessages)
+            TrainingListScreen(
+                viewModel = trainingViewModel,
+                onBack = back,
+                onNewTraining = {
+                    trainingViewModel.startNewTraining()
+                    navController.navigate("training_new")
+                },
+                onOpenTraining = { training -> navController.navigate("training/${training.id}") },
+                onOpenLibrary = { navController.navigate("exercises") }
+            )
+        }
+        composable("training_new") {
+            StartTrainings(loginViewModel, trainingViewModel)
+            val back = backClearingMessages(navController, trainingViewModel::clearMessages)
+            TrainingFormScreen(
+                viewModel = trainingViewModel,
+                onBack = back,
+                onSaved = { id -> navController.navigate("training/$id") { popUpTo("training_new") { inclusive = true } } }
+            )
+        }
+        // Detalle de una sesión (también se abre al tocar su aviso en la bandeja)
+        composable("training/{trainingId}") { backStackEntry ->
+            StartTrainings(loginViewModel, trainingViewModel)
+            val trainingId = backStackEntry.arguments?.getString("trainingId").orEmpty()
+            val profile = loginViewModel.uiState.collectAsState().value.profile
+            LaunchedEffect(trainingId, profile) { if (profile != null) trainingViewModel.select(trainingId) }
+            val back = backClearingMessages(navController, trainingViewModel::clearMessages)
+            TrainingDetailScreen(
+                viewModel = trainingViewModel,
+                onBack = back,
+                onEdit = {
+                    trainingViewModel.startEditTraining()
+                    navController.navigate("training/$trainingId/edit")
+                }
+            )
+        }
+        composable("training/{trainingId}/edit") {
+            StartTrainings(loginViewModel, trainingViewModel)
+            val back = backClearingMessages(navController, trainingViewModel::clearMessages)
+            TrainingFormScreen(viewModel = trainingViewModel, onBack = back, onSaved = { navController.popBackStack() })
+        }
+        // Biblioteca de ejercicios (DT y ADM)
+        composable("exercises") {
+            StartTrainings(loginViewModel, trainingViewModel)
+            val back = backClearingMessages(navController, trainingViewModel::clearMessages)
+            ExerciseLibraryScreen(
+                viewModel = trainingViewModel,
+                onBack = back,
+                onNewExercise = {
+                    trainingViewModel.startNewExercise()
+                    navController.navigate("exercise_form")
+                },
+                onEditExercise = { exercise ->
+                    trainingViewModel.startEditExercise(exercise)
+                    navController.navigate("exercise_form")
+                }
+            )
+        }
+        composable("exercise_form") {
+            StartTrainings(loginViewModel, trainingViewModel)
+            val back = backClearingMessages(navController, trainingViewModel::clearMessages)
+            ExerciseFormScreen(viewModel = trainingViewModel, onBack = back, onSaved = { navController.popBackStack() })
+        }
+        // Historial de asistencia de un jugador (perfil del jugador, "Mis jugadores" y "Mis estadísticas")
+        composable("attendance/{playerId}") { backStackEntry ->
+            val playerId = backStackEntry.arguments?.getString("playerId").orEmpty()
+            val profile = loginViewModel.uiState.collectAsState().value.profile
+            LaunchedEffect(playerId, profile) {
+                if (profile != null) attendanceHistoryViewModel.start(profile, playerId) else loginViewModel.ensureProfile()
+            }
+            val back = backClearingMessages(navController) {}
+            AttendanceHistoryScreen(viewModel = attendanceHistoryViewModel, onBack = back)
+        }
+
+        // ---------- US-012 · Anuncios (DT y ADM publican; todos leen los suyos) ----------
+        composable("announcements") {
+            StartAnnouncements(loginViewModel, announcementViewModel)
+            val back = backClearingMessages(navController, announcementViewModel::clearMessages)
+            AnnouncementsScreen(
+                viewModel = announcementViewModel,
+                onBack = back,
+                onNew = {
+                    announcementViewModel.startNew()
+                    navController.navigate("announcement_new")
+                },
+                onOpen = { announcement -> navController.navigate("announcement/${announcement.id}") }
+            )
+        }
+        composable("announcement_new") {
+            StartAnnouncements(loginViewModel, announcementViewModel)
+            val back = backClearingMessages(navController, announcementViewModel::clearMessages)
+            AnnouncementFormScreen(
+                viewModel = announcementViewModel,
+                onBack = back,
+                onPublished = { id -> navController.navigate("announcement/$id") { popUpTo("announcement_new") { inclusive = true } } }
+            )
+        }
+        // Detalle de un anuncio (también se abre al tocar su aviso en la bandeja)
+        composable("announcement/{announcementId}") { backStackEntry ->
+            StartAnnouncements(loginViewModel, announcementViewModel)
+            val announcementId = backStackEntry.arguments?.getString("announcementId").orEmpty()
+            val profile = loginViewModel.uiState.collectAsState().value.profile
+            LaunchedEffect(announcementId, profile) { if (profile != null) announcementViewModel.select(announcementId) }
+            val back = backClearingMessages(navController, announcementViewModel::clearMessages)
+            AnnouncementDetailScreen(viewModel = announcementViewModel, onBack = back)
         }
 
         // ---------- US-002 · Registrar mi academia (luego sigue "Crea tu cuenta" y "Revisa tu correo") ----------
@@ -975,6 +1120,24 @@ private fun StartTrials(loginViewModel: LoginViewModel, trialViewModel: TrialVie
     val profile = loginViewModel.uiState.collectAsState().value.profile
     LaunchedEffect(profile) {
         if (profile != null) trialViewModel.start(profile) else loginViewModel.ensureProfile()
+    }
+}
+
+// US-005: entrenamientos y biblioteca según el perfil con sesión (rol, academia y equipo)
+@Composable
+private fun StartTrainings(loginViewModel: LoginViewModel, trainingViewModel: TrainingViewModel) {
+    val profile = loginViewModel.uiState.collectAsState().value.profile
+    LaunchedEffect(profile) {
+        if (profile != null) trainingViewModel.start(profile) else loginViewModel.ensureProfile()
+    }
+}
+
+// US-012: anuncios según el perfil con sesión
+@Composable
+private fun StartAnnouncements(loginViewModel: LoginViewModel, announcementViewModel: AnnouncementViewModel) {
+    val profile = loginViewModel.uiState.collectAsState().value.profile
+    LaunchedEffect(profile) {
+        if (profile != null) announcementViewModel.start(profile) else loginViewModel.ensureProfile()
     }
 }
 

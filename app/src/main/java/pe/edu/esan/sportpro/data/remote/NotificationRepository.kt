@@ -19,9 +19,16 @@ object NotificationRepository {
     private val firestore = FirebaseFirestore.getInstance()
     private val notificationsRef = firestore.collection("notifications")
 
-    // Notificaciones por transacción. La regla lee, compartidos, mi perfil, el equipo y el partido, y por cada
-    // aviso el convocado: 3 + 10 = 13 de las 20 lecturas permitidas por operación.
-    private const val CHUNK = 10
+    // Notificaciones por transacción (límite de 20 lecturas de las reglas por operación):
+    // - Partido (US-006): mi perfil, el equipo y el partido (compartidos) + el convocado por aviso: 3 + 10 = 13.
+    // - Sesión (US-005) y resumen (US-015): perfil, equipo, sesión o partido (+ resumen) + el jugador: de 8 en 8.
+    // - Anuncio (US-012): el anuncio + el jugador o perfil del destinatario: de 15 en 15 (12 si es por categoría,
+    //   porque la regla lee además los equipos de la categoría).
+    const val CHUNK = 10
+    const val CHUNK_TRAINING = 8
+    const val CHUNK_SUMMARY = 8
+    const val CHUNK_ANNOUNCEMENT = 15
+    const val CHUNK_ANNOUNCEMENT_CATEGORY = 12
 
     // Mis notificaciones (un filtro de igualdad: sin índice compuesto; la app las ordena por fecha)
     fun myNotificationsFlow(uid: String): Flow<Result<List<AppNotification>>> =
@@ -30,11 +37,17 @@ object NotificationRepository {
     // Escribe la misma notificación para cada destinatario (sin repetir personas ni enviarse a sí mismo).
     // Cada una tiene un ID fijo (draft.idFor): dentro de la transacción se saltan las que ya existen,
     // así un reintento no duplica avisos. Sin internet falla de inmediato.
-    suspend fun send(academyId: String, recipients: List<NoticeRecipient>, draft: NotificationDraft, by: UserProfile): Result<Unit> {
+    suspend fun send(
+        academyId: String,
+        recipients: List<NoticeRecipient>,
+        draft: NotificationDraft,
+        by: UserProfile,
+        chunkSize: Int = CHUNK
+    ): Result<Unit> {
         if (!ConnectionChecker.isOnline()) return ConnectionChecker.noConnection()
         return try {
             val unique = recipients.filter { it.uid.isNotBlank() && it.uid != by.uid }.distinctBy { it.uid }
-            unique.chunked(CHUNK).forEach { chunk ->
+            unique.chunked(chunkSize).forEach { chunk ->
                 firestore.runTransaction { transaction ->
                     // En una transacción primero se lee todo y después se escribe
                     val pending = chunk.filter { !transaction.get(notificationsRef.document(draft.idFor(it.uid))).exists() }
@@ -49,6 +62,8 @@ object NotificationRepository {
                                 "body" to draft.body.take(NOTIFICATION_BODY_MAX),
                                 "matchId" to draft.matchId,
                                 "playerId" to recipient.playerId,
+                                "trainingId" to draft.trainingId,          // US-005
+                                "announcementId" to draft.announcementId,  // US-012
                                 "read" to false,
                                 "createdBy" to by.uid,
                                 "createdAt" to FieldValue.serverTimestamp()
@@ -88,6 +103,8 @@ object NotificationRepository {
         body = getString("body") ?: "",
         matchId = getString("matchId") ?: "",
         playerId = getString("playerId") ?: "",
+        trainingId = getString("trainingId") ?: "",
+        announcementId = getString("announcementId") ?: "",
         read = getBoolean("read") ?: false,
         // ESTIMATE: justo al llegar, la hora del servidor aún no está; se usa la estimada del teléfono
         createdAt = getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)?.toDate()

@@ -12,6 +12,10 @@ rules_version = '2';
 // US-015 (resumen del partido con IA: summaries, versión generada en summaryDrafts y evaluación en summaryReviews)
 // Notificaciones: bandeja dentro de la app (base de la US-012).
 // Se amplían en US-016.
+// US-005 (biblioteca de ejercicios, sesiones de entrenamiento y asistencia)
+// US-012 (anuncios, avisos de sesiones y de resumen publicado, y tokens de Firebase Cloud Messaging)
+// US-013 (comunidad: publicaciones, comentarios, Me gusta, reportes, moderación del ADM y bloqueo)
+// US-014 (avisos de pruebas de academias verificadas)
 service cloud.firestore {
   match /databases/{database}/documents {
 
@@ -412,6 +416,22 @@ service cloud.firestore {
 
       // Nunca se borran (desactivar = status "inactive")
       allow delete: if false;
+
+      // US-012 (criterio 4): token de Firebase Cloud Messaging de cada teléfono: users/{uid}/fcmTokens/{token}
+      // Solo la propia persona lo guarda, lo lee y lo borra (al cerrar sesión). Nadie más lo lee: los push se
+      // envían desde la consola de Firebase (sin servidor, plan Spark).
+      match /fcmTokens/{tokenId} {
+        allow read, delete: if signedIn() && request.auth.uid == uid;
+
+        allow create, update: if signedIn()
+          && request.auth.uid == uid
+          && exists(userPath(uid))
+          && request.resource.data.keys().hasOnly(['token', 'platform', 'updatedAt'])
+          && request.resource.data.token == tokenId
+          && tokenId.size() <= 4096
+          && request.resource.data.platform == 'android'
+          && request.resource.data.updatedAt == request.time;
+      }
     }
 
     // US-002: academias
@@ -504,6 +524,49 @@ service cloud.firestore {
 
         allow delete: if false;
       }
+
+      // US-005 (RN-006): biblioteca de ejercicios de la academia, reutilizable en cualquier sesión.
+      // La leen el DT y el ADM. La crean el DT o el ADM. El ADM edita todos; el DT solo los que él creó.
+      // Nunca se borra: desactivar = active false.
+      match /exercises/{exerciseId} {
+        allow read: if isStaffOf(academyId);
+
+        allow create: if isStaffOf(academyId)
+          && request.resource.data.keys().hasOnly(['name', 'objective', 'description', 'durationMin', 'category',
+               'materials', 'active', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'])
+          && validExercise(request.resource.data)
+          && request.resource.data.active == true
+          && request.resource.data.createdBy == request.auth.uid
+          && request.resource.data.createdByName == myProfile().name
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.updatedAt == request.time;
+
+        allow update: if (isAdmOf(academyId)
+              || (isStaffOf(academyId) && resource.data.createdBy == request.auth.uid))
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'objective', 'description',
+               'durationMin', 'category', 'materials', 'active', 'updatedAt'])
+          && validExercise(request.resource.data)
+          && request.resource.data.updatedAt == request.time;
+
+        allow delete: if false;
+      }
+    }
+
+    // ---------- US-005: funciones de la biblioteca ----------
+
+    // DT o ADM activo de la academia
+    function isStaffOf(academyId) {
+      return isMemberOf(academyId) && myProfile().role in ['DT', 'ADM'];
+    }
+
+    function validExercise(data) {
+      return data.name is string && data.name.size() >= 3 && data.name.size() <= 60
+        && data.objective is string && data.objective.size() > 0 && data.objective.size() <= 300
+        && data.description is string && data.description.size() > 0 && data.description.size() <= 600
+        && data.durationMin is int && data.durationMin >= 1 && data.durationMin <= 120
+        && data.category in ['Técnica', 'Táctica', 'Física', 'Portero']
+        && data.materials is string && data.materials.size() <= 300
+        && data.active is bool;
     }
 
     // US-008: ficha válida del directorio
@@ -1385,9 +1448,201 @@ service cloud.firestore {
                       && data.clientCreatedAt <= request.time)));
     }
 
-    // ---------- Base de la US-012: notificaciones dentro de la app (US-006) ----------
+    // ---------- US-005: sesiones de entrenamiento y asistencia ----------
+
+    function trainingPath(trainingId) {
+      return /databases/$(database)/documents/trainings/$(trainingId);
+    }
+
+    // El ejercicio número i de la sesión (si existe): copia del ID, el nombre y la duración del ejercicio.
+    // Las reglas no tienen bucles: se revisa cada índice posible (máximo 20 ejercicios).
+    function validTrainingExerciseAt(list, i) {
+      return list.size() <= i
+        || (list[i] is map
+            && list[i].keys().hasOnly(['exerciseId', 'name', 'durationMin'])
+            && list[i].exerciseId is string && list[i].exerciseId.size() > 0
+            && list[i].name is string && list[i].name.size() > 0 && list[i].name.size() <= 60
+            && list[i].durationMin is int && list[i].durationMin >= 1 && list[i].durationMin <= 120);
+    }
+
+    function validTrainingExercises(list) {
+      return list is list && list.size() >= 1 && list.size() <= 20
+        && validTrainingExerciseAt(list, 0) && validTrainingExerciseAt(list, 1) && validTrainingExerciseAt(list, 2)
+        && validTrainingExerciseAt(list, 3) && validTrainingExerciseAt(list, 4) && validTrainingExerciseAt(list, 5)
+        && validTrainingExerciseAt(list, 6) && validTrainingExerciseAt(list, 7) && validTrainingExerciseAt(list, 8)
+        && validTrainingExerciseAt(list, 9) && validTrainingExerciseAt(list, 10) && validTrainingExerciseAt(list, 11)
+        && validTrainingExerciseAt(list, 12) && validTrainingExerciseAt(list, 13) && validTrainingExerciseAt(list, 14)
+        && validTrainingExerciseAt(list, 15) && validTrainingExerciseAt(list, 16) && validTrainingExerciseAt(list, 17)
+        && validTrainingExerciseAt(list, 18) && validTrainingExerciseAt(list, 19);
+    }
+
+    // Datos válidos de una sesión. La duración total NO se guarda: la app la calcula con los ejercicios.
+    function validTraining(data) {
+      return data.place is string && data.place.size() >= 2 && data.place.size() <= 80
+        && data.objective is string && data.objective.size() >= 3 && data.objective.size() <= 200
+        && data.startsAt is timestamp
+        && data.teamName is string && data.teamName.size() <= 40
+        && validTrainingExercises(data.exercises);
+    }
+
+    // Se puede editar, cambiar horario o lugar, o cancelar: programada y antes del inicio
+    function trainingOpen(t) {
+      return t.status == 'PROGRAMADA' && request.time < t.startsAt;
+    }
+
+    // Ven la asistencia completa de una sesión: el DT del equipo y el ADM (este último solo consulta)
+    function canSeeTrainingAttendance(trainingId) {
+      let t = get(trainingPath(trainingId)).data;
+      return isDtOfTeam(t.academyId, t.teamId) || isAdmOf(t.academyId);
+    }
+
+    // Marcar asistencia (RN-007, decisión de Freddy): SOLO el DT del equipo, con la sesión programada (no cancelada).
+    // Ventana: la hora del teléfono (clientMarkedAt) entre el inicio REAL de la sesión y 48 horas después, y no en el
+    // futuro (60 s de margen por el desfase de relojes). Si se marcó sin conexión, el servidor la acepta hasta 7 días
+    // después del inicio. Lecturas: sesión, perfil, equipo y jugador (4 de 10).
+    function validAttendanceWrite(trainingId, playerId) {
+      let t = get(trainingPath(trainingId)).data;
+      let p = get(playerPath(playerId)).data;
+      let d = request.resource.data;
+      return isDtOfTeam(t.academyId, t.teamId)
+        && t.status == 'PROGRAMADA'
+        && d.keys().hasOnly(['playerId', 'playerName', 'academyId', 'teamId', 'trainingStartsAt', 'status',
+             'clientMarkedAt', 'markedBy', 'markedAt'])
+        && d.playerId == playerId
+        // PRIVACIDAD: nombre corto ("Mateo R.")
+        && d.playerName is string && d.playerName.size() > 0 && d.playerName.size() <= 30
+        && d.academyId == t.academyId
+        && d.teamId == t.teamId
+        && d.trainingStartsAt == t.startsAt
+        && p.academyId == t.academyId && p.teamId == t.teamId && p.active == true
+        && d.status in ['PRESENTE', 'TARDANZA', 'AUSENTE', 'JUSTIFICADO']
+        && d.clientMarkedAt is timestamp
+        && d.clientMarkedAt >= t.startsAt
+        && d.clientMarkedAt <= t.startsAt + duration.value(48, 'h')
+        && d.clientMarkedAt <= request.time + duration.value(60, 's')
+        && request.time >= t.startsAt
+        && request.time <= t.startsAt + duration.value(7, 'd')
+        && d.markedBy == request.auth.uid
+        && d.markedAt == request.time;
+    }
+
+    // US-005: sesiones de entrenamiento (colección raíz, como matches). Nunca se borran: cancelar = "CANCELADA".
+    // Límite aceptado (igual que los partidos): las lee toda la academia (fecha, lugar, objetivo y ejercicios;
+    // nunca la asistencia).
+    match /trainings/{trainingId} {
+      allow read: if isMemberOf(resource.data.academyId);
+
+      // "Nueva sesión": el DT de ESE equipo (activo), en el futuro
+      allow create: if isDtOfTeam(request.resource.data.academyId, request.resource.data.teamId)
+        && request.resource.data.keys().hasOnly(['academyId', 'teamId', 'teamName', 'startsAt', 'place', 'objective',
+             'exercises', 'status', 'createdBy', 'createdAt', 'updatedAt'])
+        && validTraining(request.resource.data)
+        && request.resource.data.teamName == get(teamPath(request.resource.data.academyId, request.resource.data.teamId)).data.name
+        && request.resource.data.startsAt > request.time
+        && request.resource.data.status == 'PROGRAMADA'
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+
+      // Editar (horario, lugar, objetivo o ejercicios): solo ANTES del inicio y a un momento futuro
+      allow update: if isDtOfTeam(resource.data.academyId, resource.data.teamId)
+        && trainingOpen(resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['startsAt', 'place', 'objective',
+             'exercises', 'updatedAt'])
+        && validTraining(request.resource.data)
+        && request.resource.data.startsAt > request.time
+        && request.resource.data.updatedAt == request.time;
+
+      // Cancelar (antes del inicio): status "CANCELADA". No se borra nada y no se puede deshacer.
+      allow update: if isDtOfTeam(resource.data.academyId, resource.data.teamId)
+        && trainingOpen(resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'cancelledAt', 'updatedAt'])
+        && request.resource.data.status == 'CANCELADA'
+        && request.resource.data.cancelledAt == request.time
+        && request.resource.data.updatedAt == request.time;
+
+      allow delete: if false;
+
+      // Asistencia: trainings/{trainingId}/attendance/{playerId}. SIN guardianIds ni cuenta del jugador:
+      // la familia la lee por ID (o con where playerId == ..., abajo) y la regla revisa al jugador REAL.
+      // El apoderado y el jugador nunca piden la lista completa de una sesión.
+      match /attendance/{playerId} {
+        allow get: if canSeeTrainingAttendance(trainingId) || isFamily(get(playerPath(playerId)).data);
+        allow list: if canSeeTrainingAttendance(trainingId);
+
+        // La app la escribe sin esperar al servidor (funciona sin conexión, US-005 criterio 3)
+        allow create, update: if validAttendanceWrite(trainingId, playerId);
+
+        allow delete: if false;
+      }
+    }
+
+    // US-005: historial de asistencia (consultas collectionGroup('attendance')), SOLO lectura:
+    //  - DT del equipo y ADM: where academyId == ... y teamId == ... (estadísticas y perfil del jugador)
+    //  - Familia: where playerId == ... (la regla revisa con el jugador REAL que sea su apoderado o él mismo)
+    // Necesita los índices de grupo de colecciones de attendance (ver README).
+    match /{path=**}/attendance/{playerId} {
+      allow read: if isDtOfTeam(resource.data.academyId, resource.data.teamId)
+        || isAdmOf(resource.data.academyId)
+        || isFamily(get(playerPath(resource.data.playerId)).data);
+    }
+
+    // ---------- US-012: anuncios internos ----------
+
+    function announcementPath(announcementId) {
+      return /databases/$(database)/documents/announcements/$(announcementId);
+    }
+
+    // Usuario con la cuenta activa (no depende de la academia del documento: así funciona la consulta
+    // where recipientUids array-contains mi uid)
+    function activeUser() {
+      return signedIn() && exists(userPath(request.auth.uid)) && myProfile().status == 'active';
+    }
+
+    // announcements/{id}: título, mensaje y alcance. Nunca se editan ni se borran.
+    // recipientUids sirve SOLO para leer (incluye a quien lo publica); la notificación de cada destinatario
+    // se valida con el destinatario REAL (announcementNotice).
+    match /announcements/{announcementId} {
+      allow read: if (activeUser() && request.auth.uid in resource.data.recipientUids)
+        || isAdmOf(resource.data.academyId);
+
+      // El ADM publica a un equipo, una categoría o toda la academia; el DT a SU equipo o a toda la academia.
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['academyId', 'scope', 'teamId', 'teamName', 'category', 'title',
+             'message', 'recipientUids', 'createdBy', 'createdByName', 'createdByRole', 'createdAt'])
+        && request.resource.data.title is string
+        && request.resource.data.title.size() >= 3 && request.resource.data.title.size() <= 80
+        && request.resource.data.message is string
+        && request.resource.data.message.size() > 0 && request.resource.data.message.size() <= 1000
+        && request.resource.data.recipientUids is list
+        && request.resource.data.recipientUids.size() >= 1 && request.resource.data.recipientUids.size() <= 500
+        && request.auth.uid in request.resource.data.recipientUids
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdByName == myProfile().name
+        && request.resource.data.createdByRole == myProfile().role
+        && request.resource.data.createdAt == request.time
+        && validAnnouncementScope(request.resource.data);
+
+      allow update, delete: if false;
+    }
+
+    function validAnnouncementScope(d) {
+      return (d.scope == 'EQUIPO' && d.category == ''
+              && get(teamPath(d.academyId, d.teamId)).data.active == true
+              && d.teamName == get(teamPath(d.academyId, d.teamId)).data.name
+              && (isAdmOf(d.academyId) || isDtOfTeam(d.academyId, d.teamId)))
+        || (d.scope == 'CATEGORIA' && d.teamId == '' && d.teamName == ''
+              && d.category in ['Sub-8', 'Sub-10', 'Sub-12', 'Sub-15', 'Sub-17', 'Primera', 'Otra']
+              && isAdmOf(d.academyId))
+        || (d.scope == 'ACADEMIA' && d.teamId == '' && d.teamName == '' && d.category == ''
+              && isStaffOf(d.academyId));
+    }
+
+    // ---------- US-012: notificaciones dentro de la app ----------
     // La escribe la app de quien hace la acción, una por destinatario (plan gratuito: sin Cloud Functions).
-    // PRIVACIDAD: textos cortos sin datos sensibles (la app solo pone equipo, rival y fecha del partido).
+    // PRIVACIDAD (RN-016): textos cortos sin datos sensibles (equipo, rival, fecha, hora, lugar o el título del
+    // anuncio; nunca la asistencia ni nombres de menores).
+    // Un allow create por grupo de tipos: partido (los 4 de la US-006, misma lógica), sesión, anuncio y resumen.
     match /notifications/{notificationId} {
       // Cada persona lista solo las suyas (consulta con where recipientUid == su uid)
       allow list: if signedIn() && resource.data.recipientUid == request.auth.uid;
@@ -1398,13 +1653,29 @@ service cloud.firestore {
             || resource.data.recipientUid == request.auth.uid
             || resource.data.createdBy == request.auth.uid);
 
-      // Campos y textos válidos (cortos y sin datos sensibles) y el partido es de la MISMA academia
-      allow create: if signedIn()
-        && request.resource.data.keys().hasOnly(['recipientUid', 'academyId', 'type', 'title', 'body', 'matchId', 'playerId', 'read', 'createdBy', 'createdAt'])
-        && validNoticeFields(request.resource.data)
+      // 1) Partido (US-006): convocatoria, respuesta, reprogramación y cancelación. Misma lógica de antes:
+      //    el partido es de la MISMA academia y el destinatario es el real (dtMatchNotice / responseNotice).
+      allow create: if validNoticeBase(request.resource.data)
+        && request.resource.data.type in ['CONVOCATORIA', 'RESPUESTA', 'PARTIDO_REPROGRAMADO', 'PARTIDO_CANCELADO']
+        && matchNoticeRefs(request.resource.data)
         && get(matchPath(request.resource.data.matchId)).data.academyId == request.resource.data.academyId
         && validNoticeId(notificationId, request.resource.data)
         && (dtMatchNotice(request.resource.data) || responseNotice(request.resource.data));
+
+      // 2) Sesión de entrenamiento (US-005): nueva, cambio de horario o lugar y cancelación
+      allow create: if validNoticeBase(request.resource.data)
+        && request.resource.data.type in ['SESION_NUEVA', 'SESION_CAMBIO', 'SESION_CANCELADA']
+        && trainingNotice(notificationId, request.resource.data);
+
+      // 3) Anuncio (US-012)
+      allow create: if validNoticeBase(request.resource.data)
+        && request.resource.data.type == 'ANUNCIO'
+        && announcementNotice(notificationId, request.resource.data);
+
+      // 4) Resumen publicado (US-015; la app lo envía cuando se unan las dos ramas)
+      allow create: if validNoticeBase(request.resource.data)
+        && request.resource.data.type == 'RESUMEN_PUBLICADO'
+        && summaryNotice(notificationId, request.resource.data);
 
       // Solo su destinatario la marca como leída (y solo eso)
       allow update: if signedIn()
@@ -1417,17 +1688,113 @@ service cloud.firestore {
 
     // ---------- Notificaciones: funciones ----------
 
-    function validNoticeFields(data) {
-      return data.recipientUid is string && data.recipientUid != '' && data.recipientUid != request.auth.uid
+    // Campos comunes a todos los tipos (cortos y sin datos sensibles). trainingId y announcementId son
+    // opcionales: las notificaciones de partido de versiones anteriores de la app no los tienen.
+    function validNoticeBase(data) {
+      return signedIn()
+        && data.keys().hasOnly(['recipientUid', 'academyId', 'type', 'title', 'body', 'matchId', 'playerId',
+             'trainingId', 'announcementId', 'read', 'createdBy', 'createdAt'])
+        && data.recipientUid is string && data.recipientUid != '' && data.recipientUid != request.auth.uid
         && data.academyId is string
-        && data.type in ['CONVOCATORIA', 'RESPUESTA', 'PARTIDO_REPROGRAMADO', 'PARTIDO_CANCELADO']
         && data.title is string && data.title.size() > 0 && data.title.size() <= 80
         && data.body is string && data.body.size() <= 160
-        && data.matchId is string && data.matchId.size() > 0 && data.matchId.size() <= 40
-        && data.playerId is string && data.playerId.size() > 0
+        && data.matchId is string
+        && data.playerId is string
+        && data.get('trainingId', '') is string
+        && data.get('announcementId', '') is string
         && data.read == false
         && data.createdBy == request.auth.uid
         && data.createdAt == request.time;
+    }
+
+    // Avisos de partido: con partido y convocado, sin sesión ni anuncio
+    function matchNoticeRefs(data) {
+      return data.matchId.size() > 0 && data.matchId.size() <= 40
+        && data.playerId.size() > 0
+        && data.get('trainingId', '') == ''
+        && data.get('announcementId', '') == '';
+    }
+
+    // El destinatario responde por ese jugador (RN-003): apoderado de un menor o el propio jugador con cuenta
+    function isFamilyRecipient(uid, p) {
+      return (p.isMinor == true && uid in p.guardianIds) || (p.userId != '' && uid == p.userId);
+    }
+
+    // US-005: aviso de sesión. Solo el DT del equipo de la sesión, a la familia de un jugador ACTIVO de ese equipo.
+    // ID: SESION_NUEVA_{t}_{uid}, SESION_CANCELADA_{t}_{uid} (con la sesión ya cancelada) o
+    // SESION_CAMBIO_{t}_{uid}_{milisegundos}. Lecturas: perfil, equipo y sesión (compartidas) + el jugador.
+    // La app avisa de 8 en 8 (3 + 8 = 11 de 20).
+    function trainingNotice(id, data) {
+      let t = get(trainingPath(data.trainingId)).data;
+      let p = get(playerPath(data.playerId)).data;
+      return data.matchId == ''
+        && data.get('announcementId', '') == ''
+        && data.trainingId is string && data.trainingId.size() > 0 && data.trainingId.size() <= 40
+        && t.academyId == data.academyId
+        && isDtOfTeam(t.academyId, t.teamId)
+        && p.academyId == t.academyId && p.teamId == t.teamId && p.active == true
+        && isFamilyRecipient(data.recipientUid, p)
+        && ((data.type == 'SESION_NUEVA'
+              && id == 'SESION_NUEVA_' + data.trainingId + '_' + data.recipientUid)
+            || (data.type == 'SESION_CAMBIO'
+              && id.matches('^SESION_CAMBIO_' + data.trainingId + '_' + data.recipientUid + '_[0-9]+$'))
+            || (data.type == 'SESION_CANCELADA' && t.status == 'CANCELADA'
+              && id == 'SESION_CANCELADA_' + data.trainingId + '_' + data.recipientUid));
+    }
+
+    // US-012: aviso de anuncio. Solo quien publicó el anuncio. ID fijo ANUNCIO_{annId}_{uid}.
+    // Se revisa al destinatario REAL:
+    //  - playerId != '': apoderado de un menor o jugador mayor con cuenta, de un jugador ACTIVO de la academia y
+    //    dentro del alcance (su equipo o la categoría de su equipo; toda la academia)
+    //  - playerId == '': perfil ACTIVO de la academia; si el alcance es equipo o categoría, debe ser el ADM o el DT
+    //    de un equipo del alcance (toda la academia = cualquier miembro activo, la lista sale del directorio)
+    // Lecturas: el anuncio (compartido) + el jugador o el perfil del destinatario (+ los equipos del alcance si es
+    // categoría, compartidos). La app avisa de 15 en 15 (de 12 en 12 si es por categoría).
+    function announcementNotice(id, data) {
+      let a = get(announcementPath(data.announcementId)).data;
+      return data.matchId == ''
+        && data.get('trainingId', '') == ''
+        && id == 'ANUNCIO_' + data.announcementId + '_' + data.recipientUid
+        && a.createdBy == request.auth.uid
+        && a.academyId == data.academyId
+        && data.recipientUid in a.recipientUids
+        && ((data.playerId != '' && familyAnnouncementRecipient(a, data.recipientUid, get(playerPath(data.playerId)).data))
+            || (data.playerId == '' && staffAnnouncementRecipient(a, get(userPath(data.recipientUid)).data)));
+    }
+
+    function inAnnouncementScope(a, teamId) {
+      return a.scope == 'ACADEMIA'
+        || (a.scope == 'EQUIPO' && a.teamId == teamId)
+        || (a.scope == 'CATEGORIA' && teamId != '' && get(teamPath(a.academyId, teamId)).data.category == a.category);
+    }
+
+    function familyAnnouncementRecipient(a, uid, p) {
+      return p.academyId == a.academyId && p.active == true
+        && isFamilyRecipient(uid, p)
+        && inAnnouncementScope(a, p.teamId);
+    }
+
+    function staffAnnouncementRecipient(a, u) {
+      return u.academyId == a.academyId && u.status == 'active'
+        && (a.scope == 'ACADEMIA' || u.role == 'ADM' || (u.role == 'DT' && inAnnouncementScope(a, u.teamId)));
+    }
+
+    // US-015: "Resumen publicado". Solo el DT del equipo, con el partido Finalizado y el resumen número n
+    // PUBLICADO, a la familia de un jugador ACTIVO del equipo. ID: RESUMEN_PUBLICADO_{matchId}_{uid}_{n}.
+    // Lecturas: perfil, equipo, partido y resumen (compartidas) + el jugador. La app avisa de 8 en 8 (12 de 20).
+    function summaryNotice(id, data) {
+      let m = get(matchPath(data.matchId)).data;
+      let p = get(playerPath(data.playerId)).data;
+      return data.get('trainingId', '') == ''
+        && data.get('announcementId', '') == ''
+        && data.matchId.size() > 0 && data.matchId.size() <= 40
+        && m.academyId == data.academyId
+        && isDtOfTeam(m.academyId, m.teamId)
+        && m.status == 'FINALIZADO'
+        && id.matches('^RESUMEN_PUBLICADO_' + data.matchId + '_' + data.recipientUid + '_[1-5]$')
+        && get(summaryPath(data.matchId, id.split('_')[4])).data.status == 'PUBLICADO'
+        && p.academyId == m.academyId && p.teamId == m.teamId && p.active == true
+        && isFamilyRecipient(data.recipientUid, p);
     }
 
     // ID fijo {tipo}_{matchId}_{uid} (un reintento no duplica). La reprogramación y la respuesta
@@ -1468,6 +1835,589 @@ service cloud.firestore {
     // Necesita el índice compuesto de grupo de colecciones eventHistory (academyId ↑, changedAt ↓).
     match /{path=**}/eventHistory/{entryId} {
       allow read: if isAdmOf(resource.data.academyId);
+    }
+
+    // =================================================================================================================
+    // US-013 · Comunidad: publicaciones, comentarios, "Me gusta", reportes, moderación y bloqueo
+    // US-014 · Avisos de pruebas
+    // Solo plan gratuito: los contadores (Me gusta y reportes) se suman en TRANSACCIÓN desde la app y estas reglas
+    // comprueban que cada +1 / -1 vaya con su documento creado o borrado en la MISMA operación.
+    // PRIVACIDAD: solo texto, sin celulares ni correos (communityContactPattern), sin datos de jugadores ni partidos.
+    // Nada se borra físicamente salvo el "Me gusta" (es una reacción): eliminar = status 'ELIMINADO' con el texto vacío.
+    // La moderación no usa IA (RN-020): la hace el ADM de la academia del AUTOR, y cada acción queda registrada.
+    // Las lecturas get()/exists() de cada regla se cuentan en su comentario (máximo 10 por regla, 20 por lote).
+    // "Perfil" = users/{mi uid} (exists y get cuentan como 1 documento).
+    // =================================================================================================================
+
+    function communityPostPath(postId) {
+      return /databases/$(database)/documents/communityPosts/$(postId);
+    }
+
+    function communityCommentPath(postId, commentId) {
+      return /databases/$(database)/documents/communityPosts/$(postId)/comments/$(commentId);
+    }
+
+    function communityLikePath(postId, uid) {
+      return /databases/$(database)/documents/communityPosts/$(postId)/likes/$(uid);
+    }
+
+    function trialNoticePath(noticeId) {
+      return /databases/$(database)/documents/trialNotices/$(noticeId);
+    }
+
+    function reportCasePath(caseId) {
+      return /databases/$(database)/documents/reportCases/$(caseId);
+    }
+
+    function reportPath(caseId, uid) {
+      return /databases/$(database)/documents/reportCases/$(caseId)/reports/$(uid);
+    }
+
+    function caseActionPath(caseId, actionId) {
+      return /databases/$(database)/documents/reportCases/$(caseId)/actions/$(actionId);
+    }
+
+    function communityBlockPath(uid) {
+      return /databases/$(database)/documents/communityBlocks/$(uid);
+    }
+
+    function blockActionPath(uid, actionId) {
+      return /databases/$(database)/documents/communityBlocks/$(uid)/actions/$(actionId);
+    }
+
+    // RN-017: participa un usuario VERIFICADO: correo verificado en Firebase Auth y cuenta activa en una academia
+    // (activeUser() es de la US-012). Lecturas: perfil (1).
+    function communityUser() {
+      return activeUser() && request.auth.token.email_verified == true;
+    }
+
+    // No está bloqueado en la comunidad (nunca bloqueado o bloqueo quitado). Lecturas: el bloqueo (1).
+    function communityNotBlocked() {
+      return !exists(communityBlockPath(request.auth.uid))
+        || get(communityBlockPath(request.auth.uid)).data.active == false;
+    }
+
+    // Celular peruano (9 dígitos que empiezan con 9, con o sin separadores y +51) o correo.
+    // Es EXACTAMENTE el mismo patrón de la app (CONTACT_PATTERN en data/model/Community.kt).
+    // Límite: no detecta números escritos con palabras ni correos con "arroba" (tampoco la app).
+    function communityContactPattern() {
+      return '(^|[^0-9]|51)9[ .-]?[0-9][ .-]?[0-9][ .-]?[0-9][ .-]?[0-9][ .-]?[0-9][ .-]?[0-9][ .-]?[0-9][ .-]?[0-9]([^0-9]|$)'
+        + '|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+[.][A-Za-z]{2,}';
+    }
+
+    function communityHasContact(text) {
+      return text.matches('(?s).*(' + communityContactPattern() + ').*');
+    }
+
+    // Texto de una publicación o comentario: no vacío, hasta max caracteres y sin celular ni correo
+    function communityText(text, max) {
+      return text is string && text.trim().size() > 0 && text.size() <= max && !communityHasContact(text);
+    }
+
+    // US-015: el resumen n del partido está PUBLICADO, el partido es de MI academia y soy el DT de su equipo.
+    // Lecturas: partido, equipo y resumen (el perfil ya se leyó).
+    function sharedSummaryOk(matchId, n) {
+      let m = get(matchPath(matchId)).data;
+      return m.academyId == myProfile().academyId
+        && isDtOfTeam(m.academyId, m.teamId)
+        && get(summaryPath(matchId, n)).data.status == 'PUBLICADO';
+    }
+
+    // El autor es quien escribe, con el nombre, el rol y la academia de SU perfil real (perfil ya leído)
+    function communityAuthorOk(d) {
+      return d.authorUid == request.auth.uid
+        && d.authorName == myProfile().name
+        && d.authorRole == myProfile().role
+        && d.academyId == myProfile().academyId
+        && d.academyName == myProfile().academyName;
+    }
+
+    // Una publicación que puedo ver: VISIBLE y 'Pública' o de mi academia (perfil ya leído)
+    function communityPostOpen(p) {
+      return p.status == 'VISIBLE'
+        && (p.visibility == 'PUBLICA' || p.academyId == myProfile().academyId);
+    }
+
+    // RN-019: sumar MI reporte al contenido. Solo cambian reportCount (exactamente +1) y status: queda 'OCULTO'
+    // si llega a 3 o más; si no, sigue 'VISIBLE'. Mi reporte reportCases/{caseId}/reports/{mi uid} no existía y se
+    // crea en esta misma transacción (una sola vez por persona y contenido). Lecturas: el reporte antes y después (1).
+    function reportCountOk(caseId) {
+      return resource.data.status == 'VISIBLE'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reportCount', 'status'])
+        && request.resource.data.reportCount == resource.data.reportCount + 1
+        && ((request.resource.data.reportCount >= 3 && request.resource.data.status == 'OCULTO')
+            || (request.resource.data.reportCount < 3 && request.resource.data.status == 'VISIBLE'))
+        && !exists(reportPath(caseId, request.auth.uid))
+        && existsAfter(reportPath(caseId, request.auth.uid));
+    }
+
+    // La acción del ADM sobre el contenido queda registrada en ESTA operación: reportCases/{caseId}/actions/{id}
+    // (id = moderationActionId, nuevo) con esa acción. Lecturas: el registro antes y después (1).
+    function moderatedNow(caseId, action) {
+      return request.resource.data.moderationActionId is string
+        && !exists(caseActionPath(caseId, request.resource.data.moderationActionId))
+        && existsAfter(caseActionPath(caseId, request.resource.data.moderationActionId))
+        && getAfter(caseActionPath(caseId, request.resource.data.moderationActionId)).data.action == action;
+    }
+
+    // ADM: "Restaurar" un contenido OCULTO (vuelve a VISIBLE y el contador a 0; los reports/{uid} se quedan, así
+    // quien ya reportó no puede volver a hacerlo). El ADM autor NO restaura lo suyo. authorUid: el autor real.
+    function admRestoreOk(caseId, authorUid) {
+      return isAdmOf(resource.data.academyId)
+        && authorUid != request.auth.uid
+        && resource.data.status == 'OCULTO'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'reportCount', 'moderationActionId'])
+        && request.resource.data.status == 'VISIBLE'
+        && request.resource.data.reportCount == 0
+        && moderatedNow(caseId, 'RESTAURAR');
+    }
+
+    // ADM: "Eliminar" (VISIBLE u OCULTO -> ELIMINADO). En publicaciones y comentarios el texto queda vacío.
+    // También lo puede hacer el ADM autor (es lo único que puede hacer con lo suyo).
+    function admDeleteOk(caseId, emptiesText) {
+      return isAdmOf(resource.data.academyId)
+        && resource.data.status in ['VISIBLE', 'OCULTO']
+        && request.resource.data.status == 'ELIMINADO'
+        && ((emptiesText
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'text', 'moderationActionId'])
+              && request.resource.data.text == '')
+            || (!emptiesText
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'moderationActionId'])))
+        && moderatedNow(caseId, 'ELIMINAR');
+    }
+
+    // US-013: publicaciones: communityPosts/{postId}
+    match /communityPosts/{postId} {
+      // Feed (siempre con where status == 'VISIBLE', orderBy createdAt desc, de 20 en 20):
+      //  - "Mi academia": where academyId == mi academia
+      //  - "Pública": where visibility == 'PUBLICA' (usuarios verificados de todas las academias)
+      // Oculta o eliminada: solo su autor y el ADM de la academia del autor. Lecturas: perfil (1 de 10).
+      allow read: if communityUser()
+        && (communityPostOpen(resource.data)
+            || resource.data.authorUid == request.auth.uid
+            || isAdmOf(resource.data.academyId));
+
+      // Publicar (no bloqueado): solo texto (kind 'TEXTO'; el resumen de la US-015 tiene su propio create, abajo,
+      // forzado a 'ACADEMIA'), con autor real, empieza visible y en cero. Lecturas: perfil y bloqueo (2 de 10).
+      allow create: if communityUser() && communityNotBlocked()
+        && request.resource.data.keys().hasOnly(['academyId', 'academyName', 'authorUid', 'authorName', 'authorRole',
+             'text', 'visibility', 'kind', 'status', 'edited', 'likeCount', 'reportCount', 'createdAt', 'updatedAt'])
+        && communityAuthorOk(request.resource.data)
+        && request.resource.data.kind == 'TEXTO'
+        // US-015: ese ID solo lo crea el DT con el resumen PUBLICADO
+        && !postId.matches('^RESUMEN_.*')
+        && request.resource.data.visibility in ['ACADEMIA', 'PUBLICA']
+        && communityText(request.resource.data.text, 1000)
+        && request.resource.data.status == 'VISIBLE'
+        && request.resource.data.edited == false
+        && request.resource.data.likeCount == 0
+        && request.resource.data.reportCount == 0
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+
+      // US-015: compartir el resumen PUBLICADO de un partido (kind 'RESUMEN_PARTIDO'), SIEMPRE con visibilidad
+      // 'ACADEMIA' (ninguna información de partidos sale de la academia). Solo el DT del equipo del partido.
+      // ID fijo RESUMEN_{matchId}_{n}: una sola vez por resumen (si ya existe, sería un update y ninguna regla de
+      // update lo acepta). Texto armado por la app (communitySummaryText: sin nombres ni dorsales) de hasta 5 200
+      // caracteres (el resumen tiene hasta 5 000, más el título) y sin celular ni correo.
+      // Lecturas: perfil, bloqueo, partido, equipo (isDtOfTeam) y resumen (5 de 10).
+      allow create: if communityUser() && communityNotBlocked()
+        && request.resource.data.keys().hasOnly(['academyId', 'academyName', 'authorUid', 'authorName', 'authorRole',
+             'text', 'visibility', 'kind', 'status', 'edited', 'likeCount', 'reportCount', 'createdAt', 'updatedAt',
+             'matchId', 'summaryNumber'])
+        && communityAuthorOk(request.resource.data)
+        && request.resource.data.kind == 'RESUMEN_PARTIDO'
+        && request.resource.data.visibility == 'ACADEMIA'
+        && request.resource.data.matchId is string
+        && request.resource.data.matchId.size() > 0 && request.resource.data.matchId.size() <= 40
+        && request.resource.data.summaryNumber is int
+        && request.resource.data.summaryNumber >= 1 && request.resource.data.summaryNumber <= 5
+        && postId == 'RESUMEN_' + request.resource.data.matchId + '_' + string(request.resource.data.summaryNumber)
+        && sharedSummaryOk(request.resource.data.matchId, string(request.resource.data.summaryNumber))
+        && communityText(request.resource.data.text, 5200)
+        && request.resource.data.status == 'VISIBLE'
+        && request.resource.data.edited == false
+        && request.resource.data.likeCount == 0
+        && request.resource.data.reportCount == 0
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+
+      // Editar (su autor, no bloqueado, solo si está VISIBLE): solo el texto, con la marca 'editado'.
+      // No toca likeCount, reportCount, status, academia ni autor. Lecturas: perfil y bloqueo (2 de 10).
+      // Solo las publicaciones de texto: un 'RESUMEN_PARTIDO' (US-015) no se edita, su autor solo lo elimina.
+      allow update: if communityUser() && communityNotBlocked()
+        && resource.data.authorUid == request.auth.uid
+        && resource.data.kind == 'TEXTO'
+        && resource.data.status == 'VISIBLE'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['text', 'edited', 'updatedAt'])
+        && communityText(request.resource.data.text, 1000)
+        && request.resource.data.edited == true
+        && request.resource.data.updatedAt == request.time;
+
+      // Eliminar lo suyo (su autor): ELIMINADO y el texto vacío. Lecturas: perfil (1 de 10).
+      allow update: if communityUser()
+        && resource.data.authorUid == request.auth.uid
+        && resource.data.status in ['VISIBLE', 'OCULTO']
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'text', 'updatedAt'])
+        && request.resource.data.status == 'ELIMINADO'
+        && request.resource.data.text == ''
+        && request.resource.data.updatedAt == request.time;
+
+      // "Me gusta" (no bloqueado, publicación que veo): likeCount +1 si MI likes/{uid} se crea en esta transacción,
+      // -1 si se borra. Lecturas: perfil, bloqueo y mi Me gusta antes y después (3 de 10).
+      allow update: if communityUser() && communityNotBlocked()
+        && communityPostOpen(resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likeCount'])
+        && ((request.resource.data.likeCount == resource.data.likeCount + 1
+              && !exists(communityLikePath(postId, request.auth.uid))
+              && existsAfter(communityLikePath(postId, request.auth.uid)))
+            || (request.resource.data.likeCount == resource.data.likeCount - 1
+              && exists(communityLikePath(postId, request.auth.uid))
+              && !existsAfter(communityLikePath(postId, request.auth.uid))));
+
+      // Reportar (cualquier usuario verificado que la ve; no lo suyo). Lecturas: perfil y mi reporte (2 de 10).
+      allow update: if communityUser()
+        && communityPostOpen(resource.data)
+        && resource.data.authorUid != request.auth.uid
+        && reportCountOk('POST_' + postId);
+
+      // Moderación del ADM de la academia del autor. Lecturas: perfil y el registro de la acción (2 de 10).
+      allow update: if admRestoreOk('POST_' + postId, resource.data.authorUid)
+        || admDeleteOk('POST_' + postId, true);
+
+      allow delete: if false;
+
+      // Un "Me gusta" por persona y publicación: communityPosts/{postId}/likes/{uid}
+      match /likes/{uid} {
+        // Cada persona consulta solo el suyo ("¿ya di Me gusta?")
+        allow get: if signedIn() && uid == request.auth.uid;
+
+        // Dar Me gusta: con likeCount +1 en la MISMA transacción. Lecturas: perfil, bloqueo y la publicación
+        // antes y después (3 de 10).
+        allow create: if communityUser() && communityNotBlocked()
+          && uid == request.auth.uid
+          && request.resource.data.keys().hasOnly(['createdAt'])
+          && request.resource.data.createdAt == request.time
+          && communityPostOpen(get(communityPostPath(postId)).data)
+          && getAfter(communityPostPath(postId)).data.likeCount == get(communityPostPath(postId)).data.likeCount + 1;
+
+        // Quitar el Me gusta: ÚNICO borrado físico de la comunidad (es una reacción, no un contenido), con
+        // likeCount -1 en la MISMA transacción. Lecturas: perfil, bloqueo y la publicación (3 de 10).
+        allow delete: if communityUser() && communityNotBlocked()
+          && uid == request.auth.uid
+          && getAfter(communityPostPath(postId)).data.likeCount == get(communityPostPath(postId)).data.likeCount - 1;
+
+        allow update: if false;
+      }
+
+      // Comentarios: communityPosts/{postId}/comments/{commentId}
+      // academyId = la academia de quien COMENTA (lo modera el ADM de esa academia).
+      match /comments/{commentId} {
+        // Consulta: where status == 'VISIBLE' orderBy createdAt, de una publicación que veo.
+        // Oculto o eliminado: su autor y el ADM de su academia. Lecturas: perfil y la publicación (2 de 10).
+        allow read: if communityUser()
+          && ((resource.data.status == 'VISIBLE' && communityPostOpen(get(communityPostPath(postId)).data))
+              || resource.data.authorUid == request.auth.uid
+              || isAdmOf(resource.data.academyId));
+
+        // Comentar (no bloqueado) en una publicación VISIBLE que veo. Lecturas: perfil, bloqueo y la publicación (3 de 10).
+        allow create: if communityUser() && communityNotBlocked()
+          && request.resource.data.keys().hasOnly(['postId', 'academyId', 'academyName', 'authorUid', 'authorName',
+               'authorRole', 'text', 'status', 'edited', 'reportCount', 'createdAt', 'updatedAt'])
+          && request.resource.data.postId == postId
+          && communityAuthorOk(request.resource.data)
+          && communityText(request.resource.data.text, 500)
+          && request.resource.data.status == 'VISIBLE'
+          && request.resource.data.edited == false
+          && request.resource.data.reportCount == 0
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.updatedAt == request.time
+          && communityPostOpen(get(communityPostPath(postId)).data);
+
+        // Editar (su autor, no bloqueado, comentario VISIBLE en una publicación que veo): solo el texto + 'editado'.
+        // Lecturas: perfil, bloqueo y la publicación (3 de 10).
+        allow update: if communityUser() && communityNotBlocked()
+          && resource.data.authorUid == request.auth.uid
+          && resource.data.status == 'VISIBLE'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['text', 'edited', 'updatedAt'])
+          && communityText(request.resource.data.text, 500)
+          && request.resource.data.edited == true
+          && request.resource.data.updatedAt == request.time
+          && communityPostOpen(get(communityPostPath(postId)).data);
+
+        // Eliminar lo suyo (su autor): ELIMINADO y el texto vacío. Lecturas: perfil (1 de 10).
+        allow update: if communityUser()
+          && resource.data.authorUid == request.auth.uid
+          && resource.data.status in ['VISIBLE', 'OCULTO']
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'text', 'updatedAt'])
+          && request.resource.data.status == 'ELIMINADO'
+          && request.resource.data.text == ''
+          && request.resource.data.updatedAt == request.time;
+
+        // Reportar (comentario ajeno y visible, en una publicación que veo). Lecturas: perfil, la publicación y mi
+        // reporte (3 de 10).
+        allow update: if communityUser()
+          && communityPostOpen(get(communityPostPath(postId)).data)
+          && resource.data.authorUid != request.auth.uid
+          && reportCountOk('COMMENT_' + postId + '_' + commentId);
+
+        // Moderación del ADM de la academia de quien comentó. Lecturas: perfil y el registro de la acción (2 de 10).
+        allow update: if admRestoreOk('COMMENT_' + postId + '_' + commentId, resource.data.authorUid)
+          || admDeleteOk('COMMENT_' + postId + '_' + commentId, true);
+
+        allow delete: if false;
+      }
+    }
+
+    // US-014: aviso de prueba válido (RN-018). La vigencia es futura, no pasa la fecha de la prueba y dura hasta
+    // 90 días. Título, lugar, ciudad, distrito y requisitos sin celular ni correo (el contacto es el correo institucional).
+    function validTrialNotice(d) {
+      return d.title is string && d.title.size() >= 5 && d.title.size() <= 80 && !communityHasContact(d.title)
+        && d.category in ['Sub-8', 'Sub-10', 'Sub-12', 'Sub-15', 'Sub-17', 'Primera', 'Otra']
+        && d.positions is list && d.positions.size() >= 1 && d.positions.size() <= 8
+        && d.positions.hasOnly(positions())
+        && d.trialAt is timestamp && d.trialAt > request.time
+        && d.place is string && d.place.size() >= 2 && d.place.size() <= 80 && !communityHasContact(d.place)
+        && d.city is string && d.city.size() >= 2 && d.city.size() <= 60 && !communityHasContact(d.city)
+        && d.district is string && d.district.size() >= 2 && d.district.size() <= 60 && !communityHasContact(d.district)
+        && d.requirements is string && d.requirements.size() >= 3 && d.requirements.size() <= 500
+        && !communityHasContact(d.requirements)
+        && d.validUntil is timestamp
+        && d.validUntil > request.time
+        && d.validUntil <= d.trialAt
+        && d.validUntil <= request.time + duration.value(90, 'd');
+    }
+
+    // US-014: avisos de pruebas: trialNotices/{noticeId}
+    match /trialNotices/{noticeId} {
+      // Los visibles los ven los usuarios verificados de todas las academias. Que solo se muestren los VIGENTES
+      // (criterio 3) lo cumple la consulta de la app: where status == 'VISIBLE' y validUntil > (ahora + 5 min), y
+      // filtra en el teléfono (sin paginar). La regla no compara con request.time para que un teléfono con el reloj
+      // atrasado no reciba "permiso denegado".
+      // Su autor y el ADM de su academia también leen los ocultos o eliminados. Lecturas: perfil (1 de 10).
+      allow read: if communityUser()
+        && (resource.data.status == 'VISIBLE'
+            || resource.data.createdBy == request.auth.uid
+            || isAdmOf(resource.data.academyId));
+
+      // Publicar: el ADM o el DT (no bloqueado) de una academia VERIFICADA (verified lo cambia solo SportPro desde la
+      // consola), con el nombre y el correo institucional reales de la academia y su propio nombre y rol.
+      // Lecturas: perfil, bloqueo y la academia (3 de 10).
+      allow create: if communityUser() && communityNotBlocked()
+        && request.resource.data.keys().hasOnly(['academyId', 'academyName', 'title', 'category', 'positions',
+             'trialAt', 'place', 'city', 'district', 'requirements', 'contactEmail', 'validUntil', 'status',
+             'reportCount', 'createdBy', 'createdByName', 'createdByRole', 'createdAt'])
+        && isMemberOf(request.resource.data.academyId)
+        && myProfile().role in ['ADM', 'DT']
+        && get(academyPath(request.resource.data.academyId)).data.verified == true
+        && request.resource.data.academyName == get(academyPath(request.resource.data.academyId)).data.name
+        && request.resource.data.contactEmail == get(academyPath(request.resource.data.academyId)).data.institutionalEmail
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdByName == myProfile().name
+        && request.resource.data.createdByRole == myProfile().role
+        && validTrialNotice(request.resource.data)
+        && request.resource.data.status == 'VISIBLE'
+        && request.resource.data.reportCount == 0
+        && request.resource.data.createdAt == request.time;
+
+      // Retirar lo suyo (su autor): ELIMINADO (el aviso es institucional: no se vacía). Lecturas: perfil (1 de 10).
+      allow update: if communityUser()
+        && resource.data.createdBy == request.auth.uid
+        && resource.data.status in ['VISIBLE', 'OCULTO']
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
+        && request.resource.data.status == 'ELIMINADO';
+
+      // Reportar un aviso vigente y ajeno. Lecturas: perfil y mi reporte (2 de 10).
+      allow update: if communityUser()
+        && resource.data.validUntil > request.time
+        && resource.data.createdBy != request.auth.uid
+        && reportCountOk('AVISO_' + noticeId);
+
+      // Moderación del ADM de la academia del aviso. Lecturas: perfil y el registro de la acción (2 de 10).
+      allow update: if admRestoreOk('AVISO_' + noticeId, resource.data.createdBy)
+        || admDeleteOk('AVISO_' + noticeId, false);
+
+      allow delete: if false;
+    }
+
+    // ---------- US-013: reportes y bandeja de moderación ----------
+
+    // Contenido de un caso: publicación, comentario o aviso
+    function caseContentPath(c) {
+      return c.contentType == 'POST' ? communityPostPath(c.postId)
+        : (c.contentType == 'COMMENT' ? communityCommentPath(c.postId, c.commentId) : trialNoticePath(c.noticeId));
+    }
+
+    // El caso corresponde a su contenido: ID fijo por contenido (POST_{p}, COMMENT_{p}_{c} o AVISO_{a}) y la academia,
+    // el autor y su nombre son los REALES del contenido (leídos con get). Lecturas: el contenido (1).
+    function caseOfContent(caseId, d) {
+      return (d.contentType == 'POST' && d.commentId == '' && d.noticeId == ''
+              && caseId == 'POST_' + d.postId
+              && d.academyId == get(communityPostPath(d.postId)).data.academyId
+              && d.authorUid == get(communityPostPath(d.postId)).data.authorUid
+              && d.authorName == get(communityPostPath(d.postId)).data.authorName)
+        || (d.contentType == 'COMMENT' && d.noticeId == ''
+              && caseId == 'COMMENT_' + d.postId + '_' + d.commentId
+              && d.academyId == get(communityCommentPath(d.postId, d.commentId)).data.academyId
+              && d.authorUid == get(communityCommentPath(d.postId, d.commentId)).data.authorUid
+              && d.authorName == get(communityCommentPath(d.postId, d.commentId)).data.authorName)
+        || (d.contentType == 'AVISO' && d.postId == '' && d.commentId == ''
+              && caseId == 'AVISO_' + d.noticeId
+              && d.academyId == get(trialNoticePath(d.noticeId)).data.academyId
+              && d.authorUid == get(trialNoticePath(d.noticeId)).data.createdBy
+              && d.authorName == get(trialNoticePath(d.noticeId)).data.createdByName);
+    }
+
+    // La acción registrada coincide con lo que pasa en ESTA operación (c = el caso, a = la acción)
+    //  - RESTAURAR: el contenido pasa de OCULTO a VISIBLE con contador 0 (nunca lo suyo)
+    //  - MANTENER_OCULTO: estaba OCULTO y sigue OCULTO
+    //  - ELIMINAR: queda ELIMINADO
+    //  - BLOQUEAR: el autor (de SU academia, nunca él mismo) queda bloqueado con ese motivo
+    // Lecturas: el contenido antes y después, o el bloqueo después (1).
+    function caseActionOk(c, a) {
+      return (a.action == 'RESTAURAR' && c.authorUid != request.auth.uid
+              && get(caseContentPath(c)).data.status == 'OCULTO'
+              && getAfter(caseContentPath(c)).data.status == 'VISIBLE'
+              && getAfter(caseContentPath(c)).data.reportCount == 0)
+        || (a.action == 'MANTENER_OCULTO'
+              && get(caseContentPath(c)).data.status == 'OCULTO'
+              && getAfter(caseContentPath(c)).data.status == 'OCULTO')
+        || (a.action == 'ELIMINAR'
+              && get(caseContentPath(c)).data.status != 'ELIMINADO'
+              && getAfter(caseContentPath(c)).data.status == 'ELIMINADO')
+        || (a.action == 'BLOQUEAR' && c.authorUid != request.auth.uid
+              && a.reason.trim().size() > 0
+              && getAfter(communityBlockPath(c.authorUid)).data.active == true
+              && getAfter(communityBlockPath(c.authorUid)).data.reason == a.reason);
+    }
+
+    // reportCases/{caseId}: un caso por contenido (ID fijo), creado con el primer reporte. academyId = la academia
+    // del AUTOR del contenido. El único contador está en el contenido (reportCount).
+    match /reportCases/{caseId} {
+      // Bandeja del ADM: where academyId == su academia orderBy lastReportAt desc. Lecturas: perfil (1 de 10).
+      allow read: if isAdmOf(resource.data.academyId);
+      // Quien reporta consulta UN caso por su ID dentro de la transacción (para saber si ya existe y crearlo o
+      // actualizarlo). El caso no dice quién reportó ni el motivo. Lecturas: perfil (1 de 10).
+      allow get: if communityUser();
+
+      // Primer reporte, en la misma transacción que el reporte y el +1 del contenido.
+      // Lecturas: perfil, el contenido y mi reporte antes y después (3 de 10).
+      allow create: if communityUser()
+        && request.resource.data.keys().hasOnly(['contentType', 'postId', 'commentId', 'noticeId', 'academyId',
+             'authorUid', 'authorName', 'createdAt', 'lastReportAt'])
+        && caseOfContent(caseId, request.resource.data)
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.lastReportAt == request.time
+        && !exists(reportPath(caseId, request.auth.uid))
+        && existsAfter(reportPath(caseId, request.auth.uid));
+
+      // Reportes siguientes: solo la hora del último reporte, con MI reporte creado en esta transacción.
+      // Lecturas: perfil y mi reporte (2 de 10).
+      allow update: if communityUser()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastReportAt'])
+        && request.resource.data.lastReportAt == request.time
+        && !exists(reportPath(caseId, request.auth.uid))
+        && existsAfter(reportPath(caseId, request.auth.uid));
+
+      // Acción del ADM: lastAction / lastActionAt / lastActionId, con su registro actions/{lastActionId} creado en esta
+      // misma operación y con esa acción. Lecturas: perfil y el registro antes y después (2 de 10).
+      allow update: if isAdmOf(resource.data.academyId)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastAction', 'lastActionAt', 'lastActionId'])
+        && request.resource.data.lastAction in ['RESTAURAR', 'MANTENER_OCULTO', 'ELIMINAR', 'BLOQUEAR']
+        && request.resource.data.lastActionAt == request.time
+        && request.resource.data.lastActionId is string
+        && !exists(caseActionPath(caseId, request.resource.data.lastActionId))
+        && existsAfter(caseActionPath(caseId, request.resource.data.lastActionId))
+        && getAfter(caseActionPath(caseId, request.resource.data.lastActionId)).data.action == request.resource.data.lastAction;
+
+      allow delete: if false;
+
+      // Un reporte por persona y contenido: reportCases/{caseId}/reports/{uid} (ID = quien reporta).
+      match /reports/{uid} {
+        // Quien reporta consulta el suyo ("Ya lo reportaste"); el ADM del caso ve los motivos (la app no muestra
+        // quién reportó). Lecturas: perfil y el caso (2 de 10).
+        allow get: if signedIn() && uid == request.auth.uid;
+        allow read: if isAdmOf(get(reportCasePath(caseId)).data.academyId);
+
+        // Reportar: con un motivo de la lista, el caso existente o creado y el contador del contenido +1 en la MISMA
+        // transacción. Lecturas: perfil, el caso después y el contenido antes y después (3 de 10).
+        allow create: if communityUser()
+          && uid == request.auth.uid
+          && request.resource.data.keys().hasOnly(['reason', 'createdAt'])
+          && request.resource.data.reason in ['OFENSIVO', 'FALSA', 'CONVOCATORIA_ENGANOSA', 'DATOS_MENOR', 'OTRO']
+          && request.resource.data.createdAt == request.time
+          && existsAfter(reportCasePath(caseId))
+          && getAfter(caseContentPath(getAfter(reportCasePath(caseId)).data)).data.reportCount
+               == get(caseContentPath(getAfter(reportCasePath(caseId)).data)).data.reportCount + 1;
+
+        allow update, delete: if false;
+      }
+
+      // Registro de cada acción del ADM: reportCases/{caseId}/actions/{actionId}. Nunca se edita ni se borra.
+      match /actions/{actionId} {
+        allow read: if isAdmOf(get(reportCasePath(caseId)).data.academyId);
+
+        // Lo crea el ADM de la academia del autor, en la misma operación que la acción (el caso queda con
+        // lastActionId == actionId). Lecturas: perfil, el caso antes y después y el contenido o el bloqueo (3 de 10).
+        allow create: if isAdmOf(get(reportCasePath(caseId)).data.academyId)
+          && request.resource.data.keys().hasOnly(['action', 'reason', 'by', 'byName', 'at'])
+          && request.resource.data.reason is string && request.resource.data.reason.size() <= 200
+          && request.resource.data.by == request.auth.uid
+          && request.resource.data.byName == myProfile().name
+          && request.resource.data.at == request.time
+          && getAfter(reportCasePath(caseId)).data.lastActionId == actionId
+          && caseActionOk(get(reportCasePath(caseId)).data, request.resource.data);
+
+        allow update, delete: if false;
+      }
+    }
+
+    // ---------- US-013: bloqueo de la comunidad ----------
+    // communityBlocks/{uid}: el usuario bloqueado no publica, no comenta, no reacciona, no edita lo suyo ni publica
+    // avisos (sí puede leer, reportar y eliminar lo suyo). Nunca se borra: quitar el bloqueo = active false.
+    // No guarda quién reportó.
+    match /communityBlocks/{uid} {
+      // La persona bloqueada lee el suyo (para ver el motivo); el ADM de su academia lista los de su academia
+      // (where academyId == su academia y active == true). Lecturas: perfil (1 de 10).
+      allow get: if signedIn() && uid == request.auth.uid;
+      allow read: if isAdmOf(resource.data.academyId);
+
+      // Bloquear o quitar el bloqueo: el ADM, a un usuario de SU academia (nunca a sí mismo), con motivo al bloquear
+      // y su registro communityBlocks/{uid}/actions/{lastActionId} creado en esta misma operación.
+      // Lecturas: perfil, el usuario y el registro antes y después (3 de 10).
+      allow create, update: if isAdmOf(request.resource.data.academyId)
+        && uid != request.auth.uid
+        && get(userPath(uid)).data.academyId == request.resource.data.academyId
+        && request.resource.data.keys().hasOnly(['academyId', 'active', 'reason', 'updatedAt', 'lastActionId'])
+        && request.resource.data.active is bool
+        && request.resource.data.reason is string && request.resource.data.reason.size() <= 200
+        && (request.resource.data.active == false || request.resource.data.reason.trim().size() > 0)
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.lastActionId is string
+        && !exists(blockActionPath(uid, request.resource.data.lastActionId))
+        && existsAfter(blockActionPath(uid, request.resource.data.lastActionId))
+        && getAfter(blockActionPath(uid, request.resource.data.lastActionId)).data.action
+             == (request.resource.data.active ? 'BLOQUEAR' : 'DESBLOQUEAR');
+
+      allow delete: if false;
+
+      // Registro de cada bloqueo y desbloqueo. Nunca se edita ni se borra. Solo lo lee el ADM.
+      match /actions/{actionId} {
+        allow read: if isAdmOf(get(communityBlockPath(uid)).data.academyId);
+
+        // Lecturas: perfil y el bloqueo después (2 de 10).
+        allow create: if isAdmOf(getAfter(communityBlockPath(uid)).data.academyId)
+          && request.resource.data.keys().hasOnly(['action', 'reason', 'caseId', 'by', 'byName', 'at'])
+          && getAfter(communityBlockPath(uid)).data.lastActionId == actionId
+          && request.resource.data.action == (getAfter(communityBlockPath(uid)).data.active ? 'BLOQUEAR' : 'DESBLOQUEAR')
+          && request.resource.data.reason == getAfter(communityBlockPath(uid)).data.reason
+          && request.resource.data.caseId is string && request.resource.data.caseId.size() <= 200
+          && request.resource.data.by == request.auth.uid
+          && request.resource.data.byName == myProfile().name
+          && request.resource.data.at == request.time;
+
+        allow update, delete: if false;
+      }
     }
 
     // Todo lo demás queda cerrado hasta que lo abra su historia de usuario.

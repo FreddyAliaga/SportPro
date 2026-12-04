@@ -69,6 +69,7 @@ fun SummaryScreen(viewModel: SummaryViewModel, onBack: () -> Unit) {
     val match = state.match
 
     if (state.approving) ApprovalDialog(state, viewModel)
+    state.sharePreview?.let { ShareDialog(it, state.sharing, viewModel) }
 
     SportProScreen {
         TopBarWithSteps(onBack = onBack)
@@ -106,6 +107,16 @@ fun SummaryScreen(viewModel: SummaryViewModel, onBack: () -> Unit) {
             ErrorBox(it)
         }
         Messages(state.errorMessage, state.infoMessage)
+        // US-012: el resumen ya está publicado; solo faltan los avisos a las familias
+        if (state.noticesPendingNumber != null) {
+            Spacer(Modifier.height(10.dp))
+            PrimaryButton(
+                "Reintentar avisos",
+                viewModel::retryNotices,
+                enabled = state.online,
+                loading = state.sendingNotices
+            )
+        }
 
         if (!state.summariesLoaded) {
             Spacer(Modifier.height(16.dp))
@@ -276,9 +287,44 @@ private fun SummaryDetail(state: SummaryUiState, summary: MatchSummary, viewMode
                 Text(withNames(text, summary.names), color = TextoPrincipal, style = MaterialTheme.typography.bodyLarge)
             }
         }
+        // US-013: solo el DT del equipo comparte la versión PUBLICADA, siempre en 'Mi academia'
+        if (state.canShareSelected) {
+            Spacer(Modifier.height(12.dp))
+            val shared = summary.number in state.sharedNumbers
+            SecondaryButton(
+                if (shared) "Compartido en la comunidad ✓" else "Compartir en la comunidad",
+                viewModel::openShare,
+                enabled = !shared && !state.sharing && state.online
+            )
+        }
         state.reviews[summary.id]?.let {
             Spacer(Modifier.height(12.dp))
             ReviewCard(it)
+        }
+    }
+}
+
+// "Compartir en la comunidad": muestra el texto tal como saldrá (sin nombres ni dorsales) antes de publicarlo
+@Composable
+private fun ShareDialog(text: String, sharing: Boolean, viewModel: SummaryViewModel) {
+    SportProDialog(
+        title = "Compartir en la comunidad",
+        confirmText = if (sharing) "Compartiendo…" else "Compartir",
+        onConfirm = viewModel::confirmShare,
+        onDismiss = viewModel::dismissShare,
+        dismissOnOutsideTap = false
+    ) {
+        Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+            Text(
+                "Se publicará solo en «Mi academia», sin nombres ni dorsales. Se comparte una sola vez y después " +
+                    "no se puede editar (sí eliminar).",
+                color = TextoPrincipal,
+                style = MaterialTheme.typography.bodyMedium
+            )
+            Spacer(Modifier.height(10.dp))
+            SportProCard {
+                Text(text, color = TextoPrincipal, style = MaterialTheme.typography.bodyMedium)
+            }
         }
     }
 }
@@ -379,7 +425,8 @@ private fun ApprovalDialog(state: SummaryUiState, viewModel: SummaryViewModel) {
         Column(Modifier.verticalScroll(rememberScrollState())) {
             Text(
                 "Al publicarlo, el resumen lo podrá ver toda la academia (no solo tu equipo): jugadores, apoderados, " +
-                    "DT y administración, con los nombres cortos. Antes, cuéntanos qué tal estuvo.",
+                    "DT y administración, con los nombres cortos. Avisaremos a las familias de tu equipo. " +
+                    "Antes, cuéntanos qué tal estuvo.",
                 color = TextoPrincipal,
                 style = MaterialTheme.typography.bodyMedium
             )

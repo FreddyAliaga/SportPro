@@ -14,7 +14,7 @@ Responsable de este repositorio: **Freddy Aliaga** (FreddyAliaga). Equipo: Leopo
 - Kotlin 2.2.10 · AGP 9.4.0 · Gradle 9.6.0 · Java 11 · compileSdk/targetSdk 37 · **minSdk 34**
 - Jetpack Compose (BoM 2026.02.01) + Material 3 + material-icons-extended · Navigation Compose 2.10.1 · Coil 2.7.0
 - lifecycle-viewmodel-compose 2.11.0
-- Firebase BoM 34.19.0: firebase-auth, firebase-firestore · plugin google-services 4.5.0
+- Firebase BoM 34.19.0: firebase-auth, firebase-firestore, firebase-messaging (US-012, sin versión propia) · plugin google-services 4.5.0
 - US-015 (sin versión propia, por el BoM): firebase-ai, firebase-config, firebase-appcheck-playintegrity y
   firebase-appcheck-debug (solo `debugImplementation`; proveedor en `src/debug` y `src/release`, `AppCheckSetup.kt`)
 - Versiones en `gradle/libs.versions.toml`.
@@ -34,6 +34,11 @@ Responsable de este repositorio: **Freddy Aliaga** (FreddyAliaga). Equipo: Leopo
     (`ConnectionChecker`), porque la regla lo compara con la hora del servidor.
   - `AcademyRepository.publishMyMemberEntry`: cada usuario activo publica su ficha del directorio
     `academies/{id}/members/{uid}` (nombre, rol y estado) al iniciar sesión; si no hay conexión se envía después.
+  - US-005: la **asistencia** (`TrainingRepository.markAttendance`) se escribe con `set()` sin `await()` para que el DT
+    la marque sin conexión ("Pendiente de sincronizar" con `hasPendingWrites`; si la regla la rechaza, aviso con
+    `addOnFailureListener`). Ventana (RN-007): `clientMarkedAt` entre el inicio REAL de la sesión y 48 h después; el
+    servidor la acepta hasta 7 días después del inicio. Sesiones y ejercicios sí usan transacción + `await()`.
+  - US-012: `PushTokenRepository` guarda y borra el token de FCM sin esperar al servidor.
 - El marcador (`scoreOf`) y el minuto (`Match.currentMinute`) están en `data/model` para que los usen US-009 y US-011.
 - US-009: **corregir y anular** eventos SÍ exige conexión y usa **transacción** (`MatchEventRepository.correctEvent` /
   `voidEvent`): lee la versión del evento y, si cambió desde que se abrió el formulario, no se aplica ("Tu corrección
@@ -47,7 +52,7 @@ Responsable de este repositorio: **Freddy Aliaga** (FreddyAliaga). Equipo: Leopo
   La regla no acepta correcciones vacías (debe cambiar un campo o la observación).
 - US-011: las estadísticas se calculan con funciones puras en `data/model/Stats.kt` (`teamStatsOf`, `playerStatsOf`),
   con pruebas JUnit en `app/src/test` (`gradlew testDebugUnitTest`). Goles del jugador = eventos VIGENTES que afectan
-  el marcador, de Nosotros y con ese jugador. La asistencia (US-005) queda en `attendancePercent = null`.
+  el marcador, de Nosotros y con ese jugador. La asistencia (US-005) llena `attendancePercent` (null = "Sin datos").
 - US-015: lógica pura en `data/model/Summary.kt` (+ `SummaryJson.kt`), pruebas en `SummaryTest`; acceso en
   `data/remote/SummaryRepository.kt` (Firebase AI Logic con Gemini Developer API, modelo por defecto
   `gemini-3.8-flash`, temperatura baja, JSON con `responseSchema`, 30 s, exige conexión; Remote Config
@@ -67,10 +72,24 @@ Responsable de este repositorio: **Freddy Aliaga** (FreddyAliaga). Equipo: Leopo
   - Remote Config: intervalo de 60 s en debug y 1 h en release (`BuildVariantSettings.kt` en src/debug y src/release,
     sin buildConfig). Modelo inexistente (404) → mensaje propio, distinto del de conexión.
   - Decisiones de Freddy (30/11): PUBLICADO lo lee cualquier miembro activo de la academia; ADM lee borradores y
-    evaluación sin editar; se puede regenerar y volver a publicar dentro del límite de 5; comunidad → US-013.
+    evaluación sin editar; se puede regenerar y volver a publicar dentro del límite de 5.
   - Límites aceptados: dorsal actual del plantel; solo cuenta la generación guardada (las descartadas gastan cuota de
     Gemini); las reglas no revisan cada hecho; el máximo menor de Remote Config lo aplica la app; un solo PUBLICADO lo
     asegura la app. App Check con "Aplicar" SOLO en Firebase AI Logic; el token de depuración nunca va al repo.
+  - Al unir con main (03/12): tras "Aprobar y publicar", `SummaryViewModel` envía "Resumen publicado"
+    (`summaryNoticeRecipients` en `Summary.kt`: familia de los jugadores ACTIVOS del equipo, sin repetir personas;
+    `CHUNK_SUMMARY`). Si falla, el resumen queda publicado y aparece "Reintentar avisos" (IDs fijos: no duplica).
+  - "Compartir en la comunidad" (solo el DT del equipo, resumen PUBLICADO): `communityPosts/RESUMEN_{matchId}_{n}`
+    con `kind 'RESUMEN_PARTIDO'`, `visibility 'ACADEMIA'` forzada, `matchId` y `summaryNumber`; texto de
+    `communitySummaryText` ("un jugador de <equipo>" / "un jugador del rival", sin nombres ni dorsales), hasta
+    `SUMMARY_POST_TEXT_MAX` = 5 200, con el filtro de contacto. ID fijo = una vez por resumen: si ya existe, la regla
+    rechaza y la app avisa (la regla de lectura no permite preguntar por un documento que no existe).
+    Estas publicaciones no se editan (regla: editar solo si `kind == 'TEXTO'`); su autor solo las elimina.
+    Una publicación 'TEXTO' no puede usar un ID `RESUMEN_…` (`!postId.matches('^RESUMEN_.*')`).
+  - Límite aceptado: si el autor o el ADM eliminan el resumen compartido, ese número ya no se puede volver a
+    compartir (el documento queda ELIMINADO); sí uno nuevo después de regenerar y publicar otra versión.
+  - Decisión de Freddy (03/12): se une a main sin probarla en el emulador; las pruebas de la IA se harán con un
+    teléfono real (App Check con token de depuración).
 - Límites conocidos de US-009 / US-011 (aceptados, plan Spark):
   - Las reglas de US-010 dejan leer los eventos a todos los miembros de la academia (también los anulados).
     Ocultar los anulados y el historial a la familia y limitar las estadísticas individuales (el apoderado solo ve
@@ -81,6 +100,41 @@ Responsable de este repositorio: **Freddy Aliaga** (FreddyAliaga). Equipo: Leopo
     con el equipo anterior.
   - "Partido jugado" exige ser titular o entrar por un 'cambio': en un partido sin alineación, un jugador que no
     entró por cambio no suma partido jugado (sus goles y tarjetas sí cuentan).
+- US-005 (decisiones de Freddy, 30/11):
+  - Biblioteca `academies/{a}/exercises/{e}`: la leen DT y ADM; el DT edita solo los que creó, el ADM todos; se
+    desactivan, nunca se borran. Sesiones `trainings/{t}` (colección raíz): solo el DT del equipo crea, edita
+    (horario/lugar/objetivo/ejercicios) o cancela (`status "CANCELADA"`), y solo ANTES del inicio; el ADM consulta.
+    Los ejercicios de la sesión son copias (`exerciseId`, `name`, `durationMin`, máx. 20); la duración total NO se
+    guarda (`totalMinutes`).
+  - Asistencia `trainings/{t}/attendance/{playerId}` SIN `guardianIds` ni cuenta del jugador: la familia lee por ID o
+    con `collectionGroup('attendance').where(playerId == X)` y la regla usa `isFamily(get(player))`. PAD/JUG nunca
+    piden la lista completa de una sesión. Solo el DT del equipo marca; no se marca en sesiones canceladas.
+  - % = (Presente + Tardanza) / (Presente + Tardanza + Ausente); Justificado fuera; sin registros o todo Justificado =
+    "Sin datos" (`attendancePercent`, `monthlyAttendance` en `Training.kt`; `attendancePercentOf` en `Stats.kt`, con el
+    mismo rango de fechas del filtro de Estadísticas).
+- US-012 (decisiones de Freddy, 30/11):
+  - Anuncios `announcements/{id}`: el DT publica a su equipo o a toda la academia; por categoría solo el ADM. Un anuncio
+    de equipo/categoría llega a la familia de los jugadores activos, al DT de cada equipo y al ADM (nunca a quien
+    publica). `recipientUids` sirve SOLO para leer; la regla de cada aviso revisa al destinatario REAL (jugador activo +
+    `guardianIds`/`userId`, o perfil activo de DT/ADM de la academia y del alcance). Publicar exige conexión.
+  - Notificaciones: un `allow create` por grupo de tipos (partido, sesión, anuncio, resumen) con `validNoticeBase`.
+    IDs fijos: `ANUNCIO_{annId}_{uid}`, `SESION_NUEVA_{t}_{uid}`, `SESION_CAMBIO_{t}_{uid}_{ms}`,
+    `SESION_CANCELADA_{t}_{uid}`, `RESUMEN_PUBLICADO_{matchId}_{uid}_{n}`. Lotes: 10 (partido), 8 (sesión y resumen),
+    15 (anuncio; 12 por categoría) para no pasar las 20 lecturas de las reglas. Textos: "Nuevo anuncio de <equipo>" +
+    el título (nunca el mensaje), y sesiones sin asistencia ni nombres.
+  - "Resumen publicado" (US-015): `SummaryViewModel` (después de "Aprobar y publicar") llama a
+    `NotificationRepository.send(..., summaryPublishedNotice(match, n), ..., CHUNK_SUMMARY)` con
+    `summaryNoticeRecipients` (= `recipientsOf(player)` de los jugadores activos del equipo, sin repetir personas).
+  - FCM: `firebase-messaging`, `SportProMessagingService` (exported=false), canal `sportpro_avisos`, permiso
+    POST_NOTIFICATIONS con explicación previa (`PushPermissionCard`), token en `users/{uid}/fcmTokens/{token}` (solo
+    su dueño lo lee y escribe; se borra al cerrar sesión). El token sale en Logcat (`SportProPush`) solo en debug.
+- Límites conocidos de US-005 / US-012 (aceptados, plan Spark):
+  - Las sesiones (fecha, lugar, objetivo y ejercicios) las lee toda la academia, igual que los partidos.
+  - La regla no verifica que la duración de cada ejercicio copiado coincida con la biblioteca.
+  - DT y ADM ven la asistencia por el **equipo actual** del jugador (como las estadísticas).
+  - "Toda la academia" usa el directorio `members`: solo llega a quien ya inició sesión con la app actual. Un DT que
+    publica a su equipo no ve a otro DT de ese mismo equipo (el ADM sí).
+  - Sin servidor, los push automáticos no existen: los avisos van a la bandeja; los push se envían desde la consola.
 
 ## Firebase: SOLO plan gratuito (Spark) – restricción del profesor
 - Proyecto `sportpro-841f9`. Firestore en `southamerica-east1`, **modo producción** con reglas en `firestore.rules` (se publican desde la consola).
@@ -118,16 +172,42 @@ Están como issues #1 a #16 en el GitHub Project **"SportPro – Historias de Us
 - La US-002 (partiendo del trabajo de Leopoldo) y la US-003 las desarrolla Freddy (acordado en octubre 2026).
 - Osmar: US-004 Mensualidades · US-006 Convocatoria y alineación · US-011 Estadísticas · US-014 Avisos de pruebas.
 
-### Estado de las historias (noviembre 2026)
-- **Hechas:** US-001, US-002, US-003, US-006, US-007, base de US-012 (bandeja de notificaciones en la app),
+### US-013 / US-014 (rama feature/US-013-US-014-comunidad-avisos, diciembre 2026)
+- Comunidad: `communityPosts/{id}` (+ `comments`, `likes/{uid}`), feed en dos pestañas "Mi academia" / "Pública",
+  de 20 en 20 con `startAfter`, siempre `status == 'VISIBLE'`. 'Pública' = usuarios verificados de todas las academias.
+  Verificado (RN-017) = `communityUser()` = `activeUser()` (US-012) + `email_verified`.
+- Eliminar = `ELIMINADO` con texto vacío; único borrado físico: quitar un "Me gusta". La regla acepta `kind 'TEXTO'`
+  y, solo del DT con el resumen PUBLICADO, `kind 'RESUMEN_PARTIDO'` (US-015, ver arriba).
+- Celular/correo: mismo patrón en la app (`CONTACT_PATTERN`) y en la regla (`communityContactPattern`).
+- Reportes: `reportCases/{POST_p | COMMENT_p_c | AVISO_a}` (academyId del AUTOR) + `reports/{uid}` + `actions/{id}`;
+  contador único `reportCount` en el contenido, en transacción; con 3 → `OCULTO`. Bandeja "Reportes" del ADM
+  (`ModerationRepository`): restaurar (contador a 0), mantener oculto, eliminar, bloquear; el ADM autor solo elimina.
+- Bloqueo: `communityBlocks/{uid}` con `active` (nunca se borra) + `actions/{id}`; el ADM puede quitarlo.
+- Avisos (US-014): `trialNotices/{id}`; publican ADM/DT de academia con `verified == true` (se marca en la consola);
+  contacto = `institutionalEmail` copiado; vigencia futura, ≤ fecha de la prueba y ≤ 90 días; la app trae todos los
+  vigentes y filtra en el teléfono (`filterTrials`).
+- La regla de lectura de `trialNotices` no compara `validUntil` con `request.time` (reloj atrasado = permiso
+  denegado): ocultar los vencidos lo hace la consulta de la app. Ciudad y distrito también pasan el patrón de contacto.
+- Límites aceptados: un comentario lo modera el ADM de la academia de QUIEN COMENTA (si es de otra academia, tu ADM no
+  lo modera; solo se oculta con 3 reportes). Un `reportCases/{id}` lo puede leer (get) cualquier usuario verificado que
+  conozca su ID; no revela quién reportó ni el motivo (eso está en `reports/{uid}`). Listarlos es solo para el ADM.
+- El resumen con IA (US-015) ya se comparte en la comunidad, forzado a visibilidad ACADEMIA (ver US-015).
+- Índices: ver README (communityPosts ×2, comments, trialNotices, reportCases).
+
+### Estado de las historias (diciembre 2026)
+- **Hechas:** US-001, US-002, US-003, US-006, US-007,
   US-008 (registro en vivo, operadores, sin conexión), US-010 (marcador y cronología en tiempo real),
-  US-009 (corrección y anulación con historial) y US-011 (estadísticas; la asistencia llega con US-005).
-- **En curso:** US-015 (resumen con IA) en `feature/US-015-resumen-ia`; publicar en la comunidad queda para US-013.
-- **Pendientes:** US-004, US-005, US-012 (anuncios), US-013, US-014, US-016.
+  US-009 (corrección y anulación con historial), US-011 (estadísticas, con la asistencia de US-005),
+  US-005 (entrenamientos, biblioteca y asistencia), US-012 (anuncios, bandeja, avisos de sesiones y de "resumen
+  publicado"; el push se envía desde la consola), US-013 (comunidad y moderación), US-014 (avisos de pruebas) y
+  US-015 (resumen con IA y "Compartir en la comunidad"; **pendiente**: probarla en un teléfono real con App Check).
+- **Pendientes:** US-004, US-016.
 
 ## Índices de Firestore (se crean en la consola)
 - Grupo de colecciones `eventHistory`: `academyId` ascendente + `changedAt` descendente (consulta del ADM
   "Correcciones y anulaciones", US-009). Ver README.
+- Grupo de colecciones `attendance` (US-005): `academyId` ↑ + `teamId` ↑ + `trainingStartsAt` ↓ (DT y ADM) y
+  `playerId` ↑ + `trainingStartsAt` ↓ (apoderado y jugador mayor).
 
 ## Datos de prueba en Firestore
 - Los códigos de invitación se crean desde la app: los de DT, el ADM en "Usuarios e invitaciones" (US-002); los PAD/JUG,

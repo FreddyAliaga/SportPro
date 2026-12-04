@@ -11,6 +11,7 @@ import kotlinx.coroutines.launch
 import pe.edu.esan.sportpro.data.model.AppNotification
 import pe.edu.esan.sportpro.data.model.UserProfile
 import pe.edu.esan.sportpro.data.remote.NotificationRepository
+import pe.edu.esan.sportpro.data.remote.PushTokenRepository
 
 // Estado de la bandeja de notificaciones (todos los roles). Se escucha desde el inicio para la insignia.
 data class NotificationUiState(
@@ -44,6 +45,8 @@ class NotificationViewModel : ViewModel() {
         stop()
         listeningUid = profile.uid
         _uiState.value = NotificationUiState(profile = profile)
+        // US-012 (criterio 4): guarda el token de FCM de este teléfono para recibir push desde la consola
+        PushTokenRepository.register(profile.uid)
         listenJob = viewModelScope.launch {
             NotificationRepository.myNotificationsFlow(profile.uid).collect { result ->
                 _uiState.update { state ->
@@ -54,6 +57,11 @@ class NotificationViewModel : ViewModel() {
                 }
             }
         }
+    }
+
+    // Al cerrar sesión (ANTES de salir de Firebase Auth): este teléfono deja de recibir los push de esa cuenta
+    fun signOutPush() {
+        PushTokenRepository.unregister()
     }
 
     // Al cerrar sesión se deja de escuchar

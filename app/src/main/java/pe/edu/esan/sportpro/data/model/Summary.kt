@@ -310,6 +310,47 @@ fun withNames(text: String, names: Map<String, String>): String =
         names[playerLabel(match.groupValues[1].toInt())] ?: match.value
     }
 
+// ---------------------------------------------------------------- Compartir en la comunidad (US-013)
+
+// "Jugador #7", "Rival #7", "Jugador s/n" y "Rival s/n" (con borde: "#7" no es "#70")
+private val ANY_PLAYER_TAG = Regex(
+    """(?<![\p{L}\d])(jugador|rival)\s*(#\s*\d+(?!\d)|s/n(?![\p{L}\d]))""",
+    RegexOption.IGNORE_CASE
+)
+
+// Texto de la publicación 'RESUMEN_PARTIDO': un título con los equipos y el marcador, y el resumen aprobado con
+// "un jugador de <equipo>" / "un jugador del rival" en lugar de cada identificador (sin nombres ni dorsales).
+// Al inicio de una frase va con mayúscula ("Un jugador…"). La app lo revisa además con el filtro de celular o correo.
+fun communitySummaryText(teamName: String, rivalName: String, score: Score, summaryText: String): String {
+    val body = ANY_PLAYER_TAG.replace(summaryText.trim()) { match ->
+        val rival = match.groupValues[1].equals("rival", ignoreCase = true)
+        val phrase = if (rival) "un jugador del rival" else "un jugador de $teamName"
+        if (startsSentence(summaryText.trim(), match.range.first)) phrase.replaceFirstChar { it.uppercase() } else phrase
+    }
+    return "Resumen del partido: $teamName vs $rivalName (${score.local}-${score.rival})\n\n$body"
+}
+
+// true si en esa posición empieza una frase: inicio del texto, o antes solo hay espacios después de . ! ? • o salto
+private fun startsSentence(text: String, index: Int): Boolean {
+    val before = text.substring(0, index).trimEnd(' ', '\t')
+    return before.isEmpty() || before.last() in ".!?•\n"
+}
+
+// Error del texto a compartir (null = se puede): mismo límite y filtro de contacto que la regla
+fun validateSummaryPostText(text: String): String? = when {
+    text.isBlank() -> "El resumen no tiene texto."
+    text.trim().length > SUMMARY_POST_TEXT_MAX -> "El resumen es demasiado largo para la comunidad."
+    containsPhoneOrEmail(text) -> "El resumen tiene un número de celular o un correo y no se puede compartir en la comunidad."
+    else -> null
+}
+
+// ---------------------------------------------------------------- Aviso "Resumen publicado" (US-012)
+
+// Quién recibe el aviso: la familia de cada jugador ACTIVO del equipo (apoderados de los menores; el jugador mayor con
+// cuenta), sin repetir personas (un apoderado con dos hijos recibe uno). Misma lógica que la regla (summaryNotice).
+fun summaryNoticeRecipients(players: List<Player>, teamId: String): List<NoticeRecipient> =
+    players.filter { it.active && it.teamId == teamId }.flatMap { recipientsOf(it) }.distinctBy { it.uid }
+
 // ---------------------------------------------------------------- Desactualizado
 
 // Huella de los eventos: id, versión y estado de cada uno. Cambia si se corrige, anula o inserta un evento.

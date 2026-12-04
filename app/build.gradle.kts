@@ -58,6 +58,8 @@ dependencies {
 
     implementation(platform("com.google.firebase:firebase-bom:34.19.0"))
     implementation(libs.firebase.auth)
+    // US-012 · Push enviados desde la consola de Firebase (versión del Firebase BoM)
+    implementation(libs.firebase.messaging)
     implementation(libs.firebase.firestore)
     // US-015 · Resumen con IA (versiones del Firebase BoM):
     // Firebase AI Logic (Gemini Developer API), App Check y Remote Config (modelo y máximo de generaciones)

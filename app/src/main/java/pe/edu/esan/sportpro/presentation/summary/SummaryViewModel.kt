@@ -16,21 +16,29 @@ import pe.edu.esan.sportpro.data.model.MatchEvent
 import pe.edu.esan.sportpro.data.model.MatchSummary
 import pe.edu.esan.sportpro.data.model.Player
 import pe.edu.esan.sportpro.data.model.SUMMARY_PUBLISHED_MESSAGE
+import pe.edu.esan.sportpro.data.model.SUMMARY_SHARED_MESSAGE
 import pe.edu.esan.sportpro.data.model.SummaryAlert
 import pe.edu.esan.sportpro.data.model.SummaryReview
 import pe.edu.esan.sportpro.data.model.SummaryReviewForm
 import pe.edu.esan.sportpro.data.model.UserProfile
 import pe.edu.esan.sportpro.data.model.buildSummaryInput
+import pe.edu.esan.sportpro.data.model.communitySummaryText
 import pe.edu.esan.sportpro.data.model.eventsFingerprint
 import pe.edu.esan.sportpro.data.model.latestPublished
 import pe.edu.esan.sportpro.data.model.nextSummaryNumber
+import pe.edu.esan.sportpro.data.model.scoreOf
 import pe.edu.esan.sportpro.data.model.summaryLimitMessage
+import pe.edu.esan.sportpro.data.model.summaryNoticeRecipients
+import pe.edu.esan.sportpro.data.model.summaryPublishedNotice
 import pe.edu.esan.sportpro.data.model.uniqueDorsals
+import pe.edu.esan.sportpro.data.model.validateSummaryPostText
 import pe.edu.esan.sportpro.data.model.validateSummaryReview
 import pe.edu.esan.sportpro.data.model.validateSummaryText
+import pe.edu.esan.sportpro.data.remote.CommunityRepository
 import pe.edu.esan.sportpro.data.remote.ConnectionChecker
 import pe.edu.esan.sportpro.data.remote.MatchEventRepository
 import pe.edu.esan.sportpro.data.remote.MatchRepository
+import pe.edu.esan.sportpro.data.remote.NotificationRepository
 import pe.edu.esan.sportpro.data.remote.PlayerRepository
 import pe.edu.esan.sportpro.data.remote.SummaryRepository
 
@@ -63,6 +71,13 @@ data class SummaryUiState(
     val approving: Boolean = false,    // formulario de evaluación abierto
     val reviewForm: SummaryReviewForm = SummaryReviewForm(),
     val reviewError: String? = null,
+    // US-012: aviso "Resumen publicado". Si falló, número del resumen cuyos avisos faltan ("Reintentar avisos")
+    val sendingNotices: Boolean = false,
+    val noticesPendingNumber: Int? = null,
+    // US-013: "Compartir en la comunidad" (texto que se mostrará antes de confirmar; null = sin diálogo)
+    val sharePreview: String? = null,
+    val sharing: Boolean = false,
+    val sharedNumbers: Set<Int> = emptySet(),   // compartidos en esta sesión (el botón pasa a "Compartido")
     val loadErrors: Map<String, String> = emptyMap(),
     val errorMessage: String? = null,
     val infoMessage: String? = null
@@ -102,6 +117,9 @@ data class SummaryUiState(
     val editAlerts: List<SummaryAlert> get() = selectedGenerated?.textAlerts(editText).orEmpty()
 
     val canEditSelected: Boolean get() = isDtOfTeam && match?.isFinished == true && selected?.isDraft == true
+
+    // "Compartir en la comunidad": solo el DT del equipo y solo la versión PUBLICADA abierta
+    val canShareSelected: Boolean get() = isDtOfTeam && selected?.isPublished == true
 }
 
 class SummaryViewModel : ViewModel() {
@@ -312,8 +330,9 @@ class SummaryViewModel : ViewModel() {
             _uiState.update { it.copy(reviewError = error) }
             return
         }
-        if (!state.eventsLoaded) {
-            _uiState.update { it.copy(reviewError = "Espera un momento: aún estamos cargando los eventos.") }
+        // Los jugadores hacen falta para saber a quién avisar después de publicar
+        if (!state.eventsLoaded || !state.playersLoaded) {
+            _uiState.update { it.copy(reviewError = "Espera un momento: aún estamos cargando el partido.") }
             return
         }
         _uiState.update { it.copy(saving = true, reviewError = null) }
@@ -332,6 +351,100 @@ class SummaryViewModel : ViewModel() {
                 result.fold(
                     onSuccess = { s.copy(saving = false, approving = false, textDirty = false, infoMessage = SUMMARY_PUBLISHED_MESSAGE) },
                     onFailure = { s.copy(saving = false, reviewError = it.message) }
+                )
+            }
+            // US-012 (criterio 3): ya publicado, se avisa a la familia de los jugadores activos del equipo
+            if (result.isSuccess) sendNotices(summary.number)
+        }
+    }
+
+    // ---------- Aviso "Resumen publicado" (US-012) ----------
+
+    // Un aviso por persona (apoderados de los menores y jugadores mayores con cuenta), de 8 en 8. Cada aviso tiene
+    // un ID fijo con el número del resumen: un reintento no duplica. Si falla, el resumen SIGUE publicado.
+    private fun sendNotices(number: Int) {
+        val state = _uiState.value
+        val match = state.match ?: return
+        val profile = state.profile ?: return
+        _uiState.update { it.copy(sendingNotices = true) }
+        viewModelScope.launch {
+            val result = NotificationRepository.send(
+                academyId = match.academyId,
+                recipients = summaryNoticeRecipients(state.players, match.teamId),
+                draft = summaryPublishedNotice(match, number),
+                by = profile,
+                chunkSize = NotificationRepository.CHUNK_SUMMARY
+            )
+            _uiState.update { s ->
+                result.fold(
+                    onSuccess = { s.copy(sendingNotices = false, noticesPendingNumber = null) },
+                    onFailure = {
+                        s.copy(
+                            sendingNotices = false,
+                            noticesPendingNumber = number,
+                            infoMessage = null,
+                            errorMessage = "El resumen se publicó, pero no pudimos avisar a las familias. " +
+                                "Toca «Reintentar avisos» cuando tengas conexión."
+                        )
+                    }
+                )
+            }
+        }
+    }
+
+    // "Reintentar avisos": solo vuelve a enviar los avisos (no vuelve a publicar)
+    fun retryNotices() {
+        val state = _uiState.value
+        val number = state.noticesPendingNumber ?: return
+        if (state.sendingNotices) return
+        _uiState.update { it.copy(errorMessage = null, infoMessage = null) }
+        sendNotices(number)
+    }
+
+    // ---------- Compartir en la comunidad (US-013; solo el DT del equipo, versión PUBLICADA) ----------
+
+    // Arma el texto sin nombres ni dorsales y lo muestra para confirmar
+    fun openShare() {
+        val state = _uiState.value
+        val match = state.match ?: return
+        val summary = state.selected ?: return
+        if (!state.canShareSelected || state.sharing) return
+        if (!state.eventsLoaded) {
+            _uiState.update { it.copy(errorMessage = "Espera un momento: aún estamos cargando el partido.", infoMessage = null) }
+            return
+        }
+        val text = communitySummaryText(
+            match.teamName, match.rival, scoreOf(state.events), summary.approvedText.ifEmpty { summary.text }
+        )
+        val error = validateSummaryPostText(text)
+        _uiState.update {
+            if (error != null) it.copy(errorMessage = error, infoMessage = null)
+            else it.copy(sharePreview = text, errorMessage = null, infoMessage = null)
+        }
+    }
+
+    fun dismissShare() {
+        _uiState.update { it.copy(sharePreview = null) }
+    }
+
+    fun confirmShare() {
+        val state = _uiState.value
+        val text = state.sharePreview ?: return
+        val summary = state.selected ?: return
+        val profile = state.profile ?: return
+        if (!state.canShareSelected || state.sharing) return
+        _uiState.update { it.copy(sharing = true) }
+        viewModelScope.launch {
+            val result = CommunityRepository.shareSummary(state.matchId, summary.number, text, profile)
+            _uiState.update { s ->
+                result.fold(
+                    onSuccess = {
+                        s.copy(
+                            sharing = false, sharePreview = null, sharedNumbers = s.sharedNumbers + summary.number,
+                            infoMessage = SUMMARY_SHARED_MESSAGE
+                        )
+                    },
+                    onFailure = { s.copy(sharing = false, sharePreview = null, errorMessage = it.message) }
                 )
             }
         }

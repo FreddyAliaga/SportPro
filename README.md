@@ -54,6 +54,51 @@ App Android para la gestión de academias de fútbol (Desarrollo de Soluciones M
   "resumen publicado" queda preparado para la US-015. Push con **Firebase Cloud Messaging** enviados desde la consola
   (el envío automático necesita Cloud Functions, que no está en el plan gratuito). Los textos de los avisos nunca
   llevan datos sensibles.
+- **US-013 · Comunidad y moderación:** feed en dos pestañas, **"Mi academia"** (las de mi academia) y **"Pública"** (las
+  públicas de todas las academias), de 20 en 20 y con academia, rol y nombre del autor. Publicaciones solo de texto
+  (máx. 1 000 caracteres, visibilidad 'Academia' o 'Pública'), comentarios (máx. 500) y un "Me gusta" por persona. No se
+  aceptan celulares ni correos. El autor edita (marca "editado") o elimina lo suyo. Cualquiera reporta una vez por
+  contenido con un motivo; con 3 reportes se oculta. El ADM de la academia del autor tiene "Reportes" (restaurar,
+  mantener oculto, eliminar, bloquear y quitar el bloqueo) y cada acción queda registrada. Sin IA.
+- **US-014 · Avisos de pruebas:** el ADM o el DT de una academia **verificada** publica avisos con título, categoría,
+  posiciones, fecha y hora, lugar, ciudad, distrito, requisitos, contacto institucional y vigencia. Todos ven los
+  vigentes y los filtran por categoría, posición, fechas y ciudad o distrito. Se pueden reportar.
+
+## US-013 y US-014: decisiones y límites
+- **Usuario verificado (RN-017):** correo verificado en Firebase Auth (`request.auth.token.email_verified`) y cuenta
+  activa en una academia. Los menores no tienen cuenta, así que no participan.
+- **Nada se borra:** eliminar = `status 'ELIMINADO'` con el texto vacío. Único borrado físico: quitar un "Me gusta".
+- **Celular o correo:** la app y la regla usan el **mismo patrón** (`CONTACT_PATTERN` / `communityContactPattern`).
+  Detecta celulares de 9 dígitos que empiezan con 9 (con espacios, puntos o guiones, y con +51) y correos
+  `algo@algo.dominio`. No detecta números escritos con palabras ni correos con "arroba".
+- **Reportes:** un documento por persona y contenido (`reportCases/{caso}/reports/{uid}`) y un solo contador
+  (`reportCount`, en el contenido), sumado en una transacción. Restaurar pone el contador en 0, pero quien ya reportó no
+  puede volver a reportar ese contenido.
+- **Bloqueo:** `communityBlocks/{uid}` con `active` (nunca se borra) y su registro en `communityBlocks/{uid}/actions`.
+  Solo lo leen la persona bloqueada (ve el motivo) y el ADM. La persona bloqueada puede leer, reportar y eliminar lo
+  suyo, pero no publicar, comentar, reaccionar, editar ni publicar avisos.
+- **Academia verificada (RN-018):** campo `verified` de `academies/{id}`. Lo cambia **solo** el equipo de SportPro desde
+  la consola: Firestore Database → `academies` → documento de la academia → campo `verified` → `true` → Actualizar.
+- **Contacto del aviso:** se copia el `institutionalEmail` de la academia al publicar (la regla lo compara). Límite: si
+  la academia cambia su correo después, los avisos ya publicados conservan el correo antiguo.
+- **Vigencia:** la consulta de la app pide solo los avisos `VISIBLE` con `validUntil` mayor que "ahora + 5 minutos", y
+  la app vuelve a filtrar en el teléfono. Así se cumple que un aviso vencido deja de mostrarse (criterio 3). La regla
+  de lectura NO compara con `request.time`, para que un teléfono con el reloj atrasado no reciba "permiso denegado".
+  Límite: un aviso vencido (pero visible) se puede leer si alguien conoce su ID. Un aviso que vence en los próximos
+  5 minutos ya no aparece.
+- **Límite · moderación de comentarios:** un comentario lo modera el ADM de la academia de **quien comenta**. Si alguien
+  de otra academia comenta en una publicación 'Pública' de tu academia, tu ADM no puede restaurarlo, eliminarlo ni
+  bloquear a esa persona: solo se oculta con 3 reportes, hasta que lo revise el ADM de su academia.
+- **Límite · `reportCases`:** quien reporta necesita consultar el caso por su ID dentro de la transacción, así que
+  cualquier usuario verificado puede leer un caso si conoce su ID (`POST_…`, `COMMENT_…`, `AVISO_…`). El caso solo
+  tiene el tipo de contenido, la academia y el nombre del autor, y las fechas: no revela quién reportó ni el motivo
+  (eso está en `reports/{uid}`, que solo lee su autor y el ADM). Listar los casos sigue siendo solo para el ADM.
+- **Me gusta en el feed:** para saber si ya di "Me gusta", la app lee mi documento `likes/{uid}` de cada publicación
+  de la página (20 lecturas más por página).
+- **Resumen con IA en la comunidad (US-015):** se conectará después de unir esa rama. La comunidad ya tiene el campo
+  `kind` (hoy la regla solo acepta `'TEXTO'`); se agregará `'RESUMEN_PARTIDO'` forzado a visibilidad 'Academia',
+  publicado solo por el DT del equipo con el resumen `PUBLICADO`, y con "un jugador de [equipo]" en lugar de nombres
+  o dorsales.
 
 ## Librerías de Firebase
 Todas sin versión propia: las controla el **Firebase BoM 34.19.0** (`app/build.gradle.kts`).
@@ -96,10 +141,24 @@ La asistencia de la US-005 necesita **dos** índices compuestos más, también d
 Si falta alguno, la pantalla muestra un error y en Logcat (filtro `SportPro`) aparece el enlace para crearlo.
 Los anuncios (`recipientUids` array-contains) y las sesiones (`academyId` + `teamId`) no necesitan índices compuestos.
 
+US-013 y US-014 necesitan estos índices compuestos (alcance **Colección**, salvo que se indique otra cosa):
+
+| Colección | Campos | Para |
+|---|---|---|
+| `communityPosts` | `academyId` ↑, `status` ↑, `createdAt` ↓ | Feed "Mi academia" |
+| `communityPosts` | `visibility` ↑, `status` ↑, `createdAt` ↓ | Feed "Pública" |
+| `comments` | `status` ↑, `createdAt` ↑ | Comentarios de una publicación |
+| `trialNotices` | `status` ↑, `validUntil` ↑ | Avisos vigentes |
+| `reportCases` | `academyId` ↑, `lastReportAt` ↓ | Bandeja "Reportes" del ADM |
+
+Los bloqueos activos (`communityBlocks` con `academyId` y `active`) solo usan igualdades: no necesitan índice compuesto.
+
 ## Pruebas unitarias
 Las funciones de estadísticas, marcador y corrección (en `data/model`) tienen pruebas JUnit en `app/src/test`.
-También las de la US-005 (`TrainingTest`: duración total, ventana de asistencia y % mensual) y la US-012
-(`AnnouncementTest`: destinatarios de un anuncio y textos de los avisos).
+También las de la US-005 (`TrainingTest`: duración total, ventana de asistencia y % mensual), la US-012
+(`AnnouncementTest`: destinatarios de un anuncio y textos de los avisos), la comunidad (`CommunityTest`:
+celular/correo, límites de texto, reportes y moderación) y los avisos de pruebas (`TrialNoticeTest`: vigencia,
+formulario y filtros).
 Para correrlas, en la terminal de Android Studio:
 
 ```

@@ -33,6 +33,7 @@ import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Payments
 import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.PersonSearch
 import androidx.compose.material.icons.outlined.SportsSoccer
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
@@ -89,8 +90,9 @@ fun sectionsFor(role: String): List<HomeSection> = when (role) {
         HomeSection("estadisticas", "Estadísticas", "US-011", Icons.Outlined.BarChart),
         HomeSection("anuncios", "Anuncios", "US-012", Icons.Outlined.Campaign),
         HomeSection("mensualidades", "Mensualidades", "US-004", Icons.Outlined.Payments),
-        HomeSection("avisos", "Avisos de pruebas", "US-014", Icons.Outlined.Campaign),
-        HomeSection("moderacion", "Moderación", "US-013", Icons.Outlined.Flag),
+        HomeSection("avisos", "Avisos de pruebas", "US-014", Icons.Outlined.PersonSearch),
+        HomeSection("comunidad", "Comunidad", "US-013", Icons.Outlined.Forum),
+        HomeSection("moderacion", "Reportes", "US-013", Icons.Outlined.Flag),   // bandeja de reportes de la comunidad
         HomeSection("notificaciones", "Notificaciones", "US-012", Icons.Outlined.Notifications)
     )
     "DT" -> listOf(
@@ -100,6 +102,7 @@ fun sectionsFor(role: String): List<HomeSection> = when (role) {
         HomeSection("estadisticas", "Estadísticas", "US-011", Icons.Outlined.BarChart),
         HomeSection("anuncios", "Anuncios", "US-012", Icons.Outlined.Campaign),
         HomeSection("comunidad", "Comunidad", "US-013", Icons.Outlined.Forum),
+        HomeSection("avisos", "Avisos de pruebas", "US-014", Icons.Outlined.PersonSearch),
         HomeSection("notificaciones", "Notificaciones", "US-012", Icons.Outlined.Notifications)
     )
     "PAD" -> listOf(
@@ -110,6 +113,7 @@ fun sectionsFor(role: String): List<HomeSection> = when (role) {
         HomeSection("anuncios", "Anuncios", "US-012", Icons.Outlined.Campaign),
         HomeSection("mensualidades", "Mensualidades", "US-004", Icons.Outlined.Payments),
         HomeSection("comunidad", "Comunidad", "US-013", Icons.Outlined.Forum),
+        HomeSection("avisos", "Avisos de pruebas", "US-014", Icons.Outlined.PersonSearch),
         HomeSection("notificaciones", "Notificaciones", "US-012", Icons.Outlined.Notifications)
     )
     "JUG" -> listOf( // jugador mayor de edad
@@ -120,6 +124,7 @@ fun sectionsFor(role: String): List<HomeSection> = when (role) {
         HomeSection("anuncios", "Anuncios", "US-012", Icons.Outlined.Campaign),
         HomeSection("mensualidades", "Mis mensualidades", "US-004", Icons.Outlined.Payments),
         HomeSection("comunidad", "Comunidad", "US-013", Icons.Outlined.Forum),
+        HomeSection("avisos", "Avisos de pruebas", "US-014", Icons.Outlined.PersonSearch),
         HomeSection("notificaciones", "Notificaciones", "US-012", Icons.Outlined.Notifications)
     )
     else -> emptyList() // rol desconocido o perfil aún sin cargar: no se muestra ninguna sección

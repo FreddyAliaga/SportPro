@@ -38,6 +38,17 @@ import pe.edu.esan.sportpro.presentation.auth.VerifyEmailScreen
 import pe.edu.esan.sportpro.presentation.auth.WelcomeScreen
 import pe.edu.esan.sportpro.presentation.callup.CallupViewModel
 import pe.edu.esan.sportpro.presentation.callup.CallupsScreen
+import pe.edu.esan.sportpro.presentation.community.CommunityScreen
+import pe.edu.esan.sportpro.presentation.community.CommunityViewModel
+import pe.edu.esan.sportpro.presentation.community.PostDetailScreen
+import pe.edu.esan.sportpro.presentation.community.PostFormScreen
+import pe.edu.esan.sportpro.presentation.moderation.ModerationScreen
+import pe.edu.esan.sportpro.presentation.moderation.ModerationViewModel
+import pe.edu.esan.sportpro.presentation.moderation.ReportCaseScreen
+import pe.edu.esan.sportpro.presentation.trial.TrialDetailScreen
+import pe.edu.esan.sportpro.presentation.trial.TrialFormScreen
+import pe.edu.esan.sportpro.presentation.trial.TrialListScreen
+import pe.edu.esan.sportpro.presentation.trial.TrialViewModel
 import pe.edu.esan.sportpro.data.model.NotificationType
 import pe.edu.esan.sportpro.presentation.announcement.AnnouncementDetailScreen
 import pe.edu.esan.sportpro.presentation.announcement.AnnouncementFormScreen
@@ -112,8 +123,15 @@ fun AppNavGraph() {
     val correctionsViewModel: CorrectionsViewModel = viewModel()
     // US-011: estadísticas por jugador y por equipo
     val statsViewModel: StatsViewModel = viewModel()
+    // US-013: comunidad y bandeja de reportes del ADM / US-014: avisos de pruebas
+    val communityViewModel: CommunityViewModel = viewModel()
+    val moderationViewModel: ModerationViewModel = viewModel()
+    val trialViewModel: TrialViewModel = viewModel()
 
     val closeSession: () -> Unit = {
+        communityViewModel.stop()      // US-013
+        moderationViewModel.stop()
+        trialViewModel.stop()          // US-014
         notificationViewModel.stop()
         correctionsViewModel.stop()
         statsViewModel.stop()
@@ -284,6 +302,9 @@ fun AppNavGraph() {
                         "estadisticas" -> navController.navigate("stats")            // US-011 (DT, ADM y JUG)
                         "entrenamientos" -> navController.navigate("trainings")      // US-005 (todos; ADM solo lectura)
                         "anuncios" -> navController.navigate("announcements")        // US-012 (todos)
+                        "comunidad" -> navController.navigate("community")           // US-013 (todos)
+                        "moderacion" -> navController.navigate("moderation")         // US-013 (ADM: reportes)
+                        "avisos" -> navController.navigate("trials")                 // US-014 (todos)
                         else -> navController.navigate("section/${section.id}")
                     }
                 },
@@ -776,6 +797,96 @@ fun AppNavGraph() {
             )
         }
 
+        // ---------- US-013 · Comunidad (todos los roles con cuenta; los menores no tienen cuenta) ----------
+        composable("community") {
+            StartCommunity(loginViewModel, communityViewModel)
+            val back = backClearingMessages(navController, communityViewModel::clearMessages)
+            CommunityScreen(
+                viewModel = communityViewModel,
+                onBack = back,
+                onNewPost = {
+                    communityViewModel.startNewPost()
+                    navController.navigate("community_post_form")
+                },
+                onEditPost = { post ->
+                    communityViewModel.startEditPost(post)
+                    navController.navigate("community_post_form")
+                },
+                onOpenPost = { post -> navController.navigate("community/${post.id}") }
+            )
+        }
+        // "Nueva publicación" / "Editar publicación"
+        composable("community_post_form") {
+            StartCommunity(loginViewModel, communityViewModel)
+            val back = backClearingMessages(navController, communityViewModel::clearMessages)
+            PostFormScreen(viewModel = communityViewModel, onBack = back, onSaved = { navController.popBackStack() })
+        }
+        // Detalle con comentarios (el id en la ruta sirve para volver a cargarla si Android cerró la app).
+        // "back" va ANTES del LaunchedEffect (closePost no debe cerrar la que se acaba de abrir).
+        composable("community/{postId}") { backStackEntry ->
+            StartCommunity(loginViewModel, communityViewModel)
+            val postId = backStackEntry.arguments?.getString("postId").orEmpty()
+            val back = backClearingMessages(navController) {
+                communityViewModel.clearMessages()
+                communityViewModel.closePost()
+            }
+            val profile = loginViewModel.uiState.collectAsState().value.profile
+            LaunchedEffect(postId, profile) { if (profile != null) communityViewModel.openPost(postId) }
+            PostDetailScreen(
+                viewModel = communityViewModel,
+                onBack = back,
+                onEditPost = { post ->
+                    communityViewModel.startEditPost(post)
+                    navController.navigate("community_post_form")
+                }
+            )
+        }
+
+        // ---------- US-013 · Reportes (ADM de la academia del autor) ----------
+        composable("moderation") {
+            StartModeration(loginViewModel, moderationViewModel)
+            val back = backClearingMessages(navController, moderationViewModel::clearMessages)
+            ModerationScreen(
+                viewModel = moderationViewModel,
+                onBack = back,
+                onOpenCase = { case -> navController.navigate("moderation/${case.id}") }
+            )
+        }
+        composable("moderation/{caseId}") { backStackEntry ->
+            StartModeration(loginViewModel, moderationViewModel)
+            val caseId = backStackEntry.arguments?.getString("caseId").orEmpty()
+            val back = backClearingMessages(navController, moderationViewModel::clearMessages)
+            val loaded = moderationViewModel.uiState.collectAsState().value.loaded
+            LaunchedEffect(caseId, loaded) { if (loaded) moderationViewModel.openCase(caseId) }
+            ReportCaseScreen(viewModel = moderationViewModel, onBack = back)
+        }
+
+        // ---------- US-014 · Avisos de pruebas (todos ven los vigentes; publica el ADM o DT de academia verificada) ----------
+        composable("trials") {
+            StartTrials(loginViewModel, trialViewModel)
+            val back = backClearingMessages(navController, trialViewModel::clearMessages)
+            TrialListScreen(
+                viewModel = trialViewModel,
+                onBack = back,
+                onNew = {
+                    trialViewModel.startNew()
+                    navController.navigate("trial_new")
+                },
+                onOpen = { notice -> navController.navigate("trial/${notice.id}") }
+            )
+        }
+        composable("trial_new") {
+            StartTrials(loginViewModel, trialViewModel)
+            val back = backClearingMessages(navController, trialViewModel::clearMessages)
+            TrialFormScreen(viewModel = trialViewModel, onBack = back, onSaved = { navController.popBackStack() })
+        }
+        composable("trial/{noticeId}") { backStackEntry ->
+            StartTrials(loginViewModel, trialViewModel)
+            val noticeId = backStackEntry.arguments?.getString("noticeId").orEmpty()
+            val back = backClearingMessages(navController, trialViewModel::clearMessages)
+            TrialDetailScreen(viewModel = trialViewModel, noticeId = noticeId, onBack = back)
+        }
+
         // ---------- US-005 · Entrenamientos (DT crea y marca asistencia; ADM solo lectura; PAD y JUG consultan) ----------
         composable("trainings") {
             StartTrainings(loginViewModel, trainingViewModel)
@@ -982,6 +1093,33 @@ private fun StartCallups(loginViewModel: LoginViewModel, callupViewModel: Callup
     val profile = loginViewModel.uiState.collectAsState().value.profile
     LaunchedEffect(profile) {
         if (profile != null) callupViewModel.start(profile) else loginViewModel.ensureProfile()
+    }
+}
+
+// US-013: la comunidad (feed y mi bloqueo) según el perfil con sesión
+@Composable
+private fun StartCommunity(loginViewModel: LoginViewModel, communityViewModel: CommunityViewModel) {
+    val profile = loginViewModel.uiState.collectAsState().value.profile
+    LaunchedEffect(profile) {
+        if (profile != null) communityViewModel.start(profile) else loginViewModel.ensureProfile()
+    }
+}
+
+// US-013: bandeja de reportes del ADM
+@Composable
+private fun StartModeration(loginViewModel: LoginViewModel, moderationViewModel: ModerationViewModel) {
+    val profile = loginViewModel.uiState.collectAsState().value.profile
+    LaunchedEffect(profile) {
+        if (profile != null) moderationViewModel.start(profile) else loginViewModel.ensureProfile()
+    }
+}
+
+// US-014: avisos de pruebas vigentes (y la academia del ADM/DT, para saber si está verificada)
+@Composable
+private fun StartTrials(loginViewModel: LoginViewModel, trialViewModel: TrialViewModel) {
+    val profile = loginViewModel.uiState.collectAsState().value.profile
+    LaunchedEffect(profile) {
+        if (profile != null) trialViewModel.start(profile) else loginViewModel.ensureProfile()
     }
 }
 

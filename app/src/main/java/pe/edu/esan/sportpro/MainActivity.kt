@@ -11,6 +11,8 @@ import pe.edu.esan.sportpro.ui.theme.SportProTheme
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // US-015 · App Check antes de usar Firebase AI Logic (depuración en debug, Play Integrity en release)
+        AppCheckSetup.install()
         ConnectionChecker.init(this)   // aviso inmediato cuando no hay internet
         enableEdgeToEdge()
         setContent {

@@ -3,7 +3,8 @@ package pe.edu.esan.sportpro.data.model
 import java.util.Date
 
 // US-013 · Comunidad: publicaciones, comentarios, "Me gusta", reportes, moderación y bloqueo.
-// PRIVACIDAD: solo texto (sin fotos), sin celulares ni correos, y nunca datos de jugadores ni de partidos.
+// PRIVACIDAD: solo texto (sin fotos), sin celulares ni correos, y nunca datos de jugadores ni de partidos
+// (salvo el resumen del partido de la US-015: solo en 'Mi academia' y sin nombres ni dorsales).
 // Solo participan usuarios verificados (correo verificado + cuenta activa en una academia, RN-017).
 // Los menores no tienen cuenta, así que no participan.
 
@@ -20,11 +21,23 @@ object PostVisibility {
     const val PUBLIC = "PUBLICA"      // los usuarios verificados de TODAS las academias
 }
 
-// Tipo de publicación. Hoy solo texto; el resumen del partido con IA (US-015) se agregará después de unir esa rama
-// (y quedará forzado a visibilidad ACADEMIA).
+// Tipo de publicación: texto, o el resumen del partido con IA (US-015), siempre con visibilidad ACADEMIA.
+// Un resumen compartido no se edita (la regla lo impide): su autor solo lo elimina.
 object PostKind {
     const val TEXT = "TEXTO"
+    const val MATCH_SUMMARY = "RESUMEN_PARTIDO"
 }
+
+// US-015: ID fijo de un resumen compartido (una sola vez por resumen; la regla lo exige)
+fun summaryPostId(matchId: String, summaryNumber: Int) = "RESUMEN_${matchId}_$summaryNumber"
+
+// El resumen tiene hasta 5 000 caracteres; con el título cabe en 5 200 (la regla tiene el mismo límite)
+const val SUMMARY_POST_TEXT_MAX = 5_200
+
+// Si ya se compartió, la regla rechaza la escritura (no se puede preguntar antes si existe)
+const val SUMMARY_SHARE_DENIED_MESSAGE =
+    "No se pudo compartir. Si ya lo compartiste, lo encontrarás en Comunidad › Mi academia."
+const val SUMMARY_SHARED_MESSAGE = "¡Listo! El resumen ya está en Comunidad › Mi academia."
 
 // Publicación: communityPosts/{postId}
 data class CommunityPost(
@@ -45,6 +58,7 @@ data class CommunityPost(
 ) {
     val isPublic: Boolean get() = visibility == PostVisibility.PUBLIC
     val isVisible: Boolean get() = status == ContentStatus.VISIBLE
+    val isMatchSummary: Boolean get() = kind == PostKind.MATCH_SUMMARY   // US-015: no se edita
 }
 
 // Comentario: communityPosts/{postId}/comments/{commentId}

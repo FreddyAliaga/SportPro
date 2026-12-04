@@ -1914,6 +1914,15 @@ service cloud.firestore {
       return text is string && text.trim().size() > 0 && text.size() <= max && !communityHasContact(text);
     }
 
+    // US-015: el resumen n del partido está PUBLICADO, el partido es de MI academia y soy el DT de su equipo.
+    // Lecturas: partido, equipo y resumen (el perfil ya se leyó).
+    function sharedSummaryOk(matchId, n) {
+      let m = get(matchPath(matchId)).data;
+      return m.academyId == myProfile().academyId
+        && isDtOfTeam(m.academyId, m.teamId)
+        && get(summaryPath(matchId, n)).data.status == 'PUBLICADO';
+    }
+
     // El autor es quien escribe, con el nombre, el rol y la academia de SU perfil real (perfil ya leído)
     function communityAuthorOk(d) {
       return d.authorUid == request.auth.uid
@@ -1988,13 +1997,15 @@ service cloud.firestore {
             || resource.data.authorUid == request.auth.uid
             || isAdmOf(resource.data.academyId));
 
-      // Publicar (no bloqueado): solo texto (kind 'TEXTO'; el resumen de la US-015 se agregará después y forzado a
-      // 'ACADEMIA'), con autor real, empieza visible y en cero. Lecturas: perfil y bloqueo (2 de 10).
+      // Publicar (no bloqueado): solo texto (kind 'TEXTO'; el resumen de la US-015 tiene su propio create, abajo,
+      // forzado a 'ACADEMIA'), con autor real, empieza visible y en cero. Lecturas: perfil y bloqueo (2 de 10).
       allow create: if communityUser() && communityNotBlocked()
         && request.resource.data.keys().hasOnly(['academyId', 'academyName', 'authorUid', 'authorName', 'authorRole',
              'text', 'visibility', 'kind', 'status', 'edited', 'likeCount', 'reportCount', 'createdAt', 'updatedAt'])
         && communityAuthorOk(request.resource.data)
         && request.resource.data.kind == 'TEXTO'
+        // US-015: ese ID solo lo crea el DT con el resumen PUBLICADO
+        && !postId.matches('^RESUMEN_.*')
         && request.resource.data.visibility in ['ACADEMIA', 'PUBLICA']
         && communityText(request.resource.data.text, 1000)
         && request.resource.data.status == 'VISIBLE'
@@ -2004,10 +2015,39 @@ service cloud.firestore {
         && request.resource.data.createdAt == request.time
         && request.resource.data.updatedAt == request.time;
 
+      // US-015: compartir el resumen PUBLICADO de un partido (kind 'RESUMEN_PARTIDO'), SIEMPRE con visibilidad
+      // 'ACADEMIA' (ninguna información de partidos sale de la academia). Solo el DT del equipo del partido.
+      // ID fijo RESUMEN_{matchId}_{n}: una sola vez por resumen (si ya existe, sería un update y ninguna regla de
+      // update lo acepta). Texto armado por la app (communitySummaryText: sin nombres ni dorsales) de hasta 5 200
+      // caracteres (el resumen tiene hasta 5 000, más el título) y sin celular ni correo.
+      // Lecturas: perfil, bloqueo, partido, equipo (isDtOfTeam) y resumen (5 de 10).
+      allow create: if communityUser() && communityNotBlocked()
+        && request.resource.data.keys().hasOnly(['academyId', 'academyName', 'authorUid', 'authorName', 'authorRole',
+             'text', 'visibility', 'kind', 'status', 'edited', 'likeCount', 'reportCount', 'createdAt', 'updatedAt',
+             'matchId', 'summaryNumber'])
+        && communityAuthorOk(request.resource.data)
+        && request.resource.data.kind == 'RESUMEN_PARTIDO'
+        && request.resource.data.visibility == 'ACADEMIA'
+        && request.resource.data.matchId is string
+        && request.resource.data.matchId.size() > 0 && request.resource.data.matchId.size() <= 40
+        && request.resource.data.summaryNumber is int
+        && request.resource.data.summaryNumber >= 1 && request.resource.data.summaryNumber <= 5
+        && postId == 'RESUMEN_' + request.resource.data.matchId + '_' + string(request.resource.data.summaryNumber)
+        && sharedSummaryOk(request.resource.data.matchId, string(request.resource.data.summaryNumber))
+        && communityText(request.resource.data.text, 5200)
+        && request.resource.data.status == 'VISIBLE'
+        && request.resource.data.edited == false
+        && request.resource.data.likeCount == 0
+        && request.resource.data.reportCount == 0
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+
       // Editar (su autor, no bloqueado, solo si está VISIBLE): solo el texto, con la marca 'editado'.
       // No toca likeCount, reportCount, status, academia ni autor. Lecturas: perfil y bloqueo (2 de 10).
+      // Solo las publicaciones de texto: un 'RESUMEN_PARTIDO' (US-015) no se edita, su autor solo lo elimina.
       allow update: if communityUser() && communityNotBlocked()
         && resource.data.authorUid == request.auth.uid
+        && resource.data.kind == 'TEXTO'
         && resource.data.status == 'VISIBLE'
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['text', 'edited', 'updatedAt'])
         && communityText(request.resource.data.text, 1000)

@@ -3,8 +3,9 @@
 App Android para la gestión de academias de fútbol (Desarrollo de Soluciones Móviles – ESAN 2026-02).
 
 - Kotlin + Jetpack Compose (Material 3), MVVM con ViewModel + StateFlow, Navigation Compose con menú lateral.
-- Firebase (plan gratuito Spark): Authentication, Cloud Firestore (con caché sin conexión y listeners en tiempo real) y
-  Cloud Messaging (push enviados desde la consola).
+- Firebase (plan gratuito Spark): Authentication, Cloud Firestore (con caché sin conexión y listeners en tiempo real),
+  Cloud Messaging (push enviados desde la consola), y Firebase AI Logic con **Gemini Developer API**, App Check y
+  Remote Config (US-015).
 - minSdk 34 · targetSdk 37.
 
 ## Estructura
@@ -50,19 +51,75 @@ App Android para la gestión de academias de fútbol (Desarrollo de Soluciones M
   no cuenta; sin registros o todo Justificado = "Sin datos".
 - **US-012 · Anuncios y notificaciones:** el DT publica a su equipo o a toda la academia; el ADM además por categoría.
   Cada destinatario (DT, ADM, jugadores mayores y apoderados de los menores) recibe un aviso en su bandeja en tiempo
-  real; al tocarlo se abre el anuncio, la sesión o el partido. Avisos de nueva sesión, cambio y cancelación; el de
-  "resumen publicado" queda preparado para la US-015. Push con **Firebase Cloud Messaging** enviados desde la consola
-  (el envío automático necesita Cloud Functions, que no está en el plan gratuito). Los textos de los avisos nunca
-  llevan datos sensibles.
+  real; al tocarlo se abre el anuncio, la sesión o el partido. Avisos de nueva sesión, cambio y cancelación, y de
+  "resumen publicado" (US-015). Push con **Firebase Cloud Messaging** enviados desde la consola (el envío automático
+  necesita Cloud Functions, que no está en el plan gratuito). Los textos de los avisos nunca llevan datos sensibles.
 - **US-013 · Comunidad y moderación:** feed en dos pestañas, **"Mi academia"** (las de mi academia) y **"Pública"** (las
-  públicas de todas las academias), de 20 en 20 y con academia, rol y nombre del autor. Publicaciones solo de texto
+  públicas de todas las academias), de 20 en 20 y con academia, rol y nombre del autor. Publicaciones de texto
   (máx. 1 000 caracteres, visibilidad 'Academia' o 'Pública'), comentarios (máx. 500) y un "Me gusta" por persona. No se
   aceptan celulares ni correos. El autor edita (marca "editado") o elimina lo suyo. Cualquiera reporta una vez por
   contenido con un motivo; con 3 reportes se oculta. El ADM de la academia del autor tiene "Reportes" (restaurar,
-  mantener oculto, eliminar, bloquear y quitar el bloqueo) y cada acción queda registrada. Sin IA.
+  mantener oculto, eliminar, bloquear y quitar el bloqueo) y cada acción queda registrada. Además, el DT puede
+  compartir el resumen publicado de un partido (US-015), solo en 'Mi academia'.
 - **US-014 · Avisos de pruebas:** el ADM o el DT de una academia **verificada** publica avisos con título, categoría,
   posiciones, fecha y hora, lugar, ciudad, distrito, requisitos, contacto institucional y vigencia. Todos ven los
   vigentes y los filtran por categoría, posición, fechas y ciudad o distrito. Se pueden reportar.
+- **US-015 · Resumen del partido con IA:** en un partido Finalizado, el DT del equipo toca "Resumen con IA" (detalle
+  del partido) y genera un borrador con Gemini (máximo 5 por partido, "Generaciones: 2 de 5"). La app marca
+  "No respaldado" y "Omisión", muestra la cronología para comparar, deja editar el texto con identificadores
+  ("Jugador #7") con vista previa con nombres y, al "Aprobar y publicar", pide la evaluación (utilidad 1–5, omisiones,
+  errores o información inventada, correcciones). El resumen publicado aparece como "Resumen del partido" en el
+  detalle y en la vista "En vivo" para los miembros de la academia, con nombres cortos y la etiqueta "Desactualizado"
+  si un evento cambió después. El ADM ve borradores y evaluaciones sin editar. Al publicarlo, la familia de los
+  jugadores activos del equipo recibe el aviso "Ya está el resumen del partido" (si falla, "Reintentar avisos"), y el
+  DT puede "Compartir en la comunidad" (solo 'Mi academia', sin nombres ni dorsales). **Pendiente:** probarla en un
+  teléfono real con App Check (token de depuración).
+
+## US-015 · Resumen con IA: cómo funciona y decisiones
+- **Librerías nuevas** (sin versión propia: las controla el Firebase BoM 34.19.0): `firebase-ai`, `firebase-config`,
+  `firebase-appcheck-playintegrity` (versión final) y `firebase-appcheck-debug` (solo `debugImplementation`). El
+  proveedor de App Check se instala en `src/debug` (depuración) y `src/release` (Play Integrity), archivo
+  `AppCheckSetup.kt`. **La app no tiene ninguna clave** de Gemini.
+- **Modelo por defecto:** `gemini-3.8-flash` (flash estable de la Gemini Developer API, noviembre de 2026), temperatura
+  baja y respuesta JSON con `responseSchema`. Plantilla del prompt versionada en la app (`SUMMARY_PROMPT_VERSION`);
+  cada versión guarda el modelo y la versión de la plantilla. Tiempo límite: 30 s, con mensaje y reintento.
+- **Privacidad:** a la IA solo van los nombres de los equipos, el marcador y los eventos VIGENTES con ids cortos
+  (E1, E2…; la tabla con el id real queda en el teléfono), minuto, tipo, equipo y dorsal (en un 'cambio', también el
+  dorsal del que sale). Nuestros jugadores van como "Jugador #7" y los del rival como "Rival #7". Nunca nombres,
+  observaciones, `playerId`, `createdBy`, `createdByName` ni `academyId`. Los nombres cortos ("Mateo R.") se ponen
+  solo al mostrar dentro de la academia, y salen del nombre corto del evento, nunca del nombre completo.
+- **Nivel gratuito de Gemini:** tiene límites por minuto y por día. Si se alcanzan, la app dice "Por ahora se alcanzó
+  el límite gratuito de la IA…". Además, en el nivel gratuito Google puede usar los datos enviados para mejorar sus
+  productos: por eso nunca se envían nombres ni observaciones.
+- **Decisiones de Freddy (30/11):** el resumen PUBLICADO lo lee cualquier miembro activo de la academia (igual que los
+  eventos de la US-010; la app lo muestra en la vista de ese partido); el ADM lee borradores y evaluaciones sin
+  editar; se puede generar otra versión y volver a publicar dentro del límite de 5 (el publicado anterior pasa a
+  REEMPLAZADO en el mismo lote); compartirlo en la comunidad se conectó al unir la US-013 (ver más abajo).
+- **Límites aceptados:**
+  - Dorsal: se usa el dorsal ACTUAL del plantel. Un jugador sin dorsal, con un dorsal repetido o que ya no está en el
+    plantel va como "Jugador s/n" y su nombre no se reemplaza.
+  - El tipo de evento se envía con su nombre del catálogo (`typeName`, por ejemplo "Gol"), que escribe el ADM.
+  - Solo cuenta como generación la que se guarda; una respuesta descartada por formato o un error no gastan una de
+    las 5 (sí gastan cuota del nivel gratuito).
+  - Las reglas no revisan uno por uno los hechos (no tienen bucles), solo su tipo y tamaño. Un máximo menor que 5
+    desde Remote Config lo aplica la app. Que haya un solo PUBLICADO lo asegura la app; si hubiera dos, se muestra el
+    último.
+  - Las alertas y "Desactualizado" se calculan al mostrar (no se guardan).
+
+### Pasos en la consola de Firebase (US-015), en este orden
+1. **App Check → Apps:** registra la app Android "SportPro" con el proveedor **Play Integrity**. Pide la huella
+   SHA-256 del certificado: en la terminal, `.\gradlew.bat signingReport` (copia la línea `SHA-256` de `debug`).
+2. **Token de depuración de cada emulador:** abre la app en el emulador. En Logcat (busca `DebugAppCheckProvider`)
+   aparece *"Enter this debug secret into the allow list in the Firebase Console…"* con un token. En **App Check → Apps
+   → ⋮ (menú de SportPro) → Administrar tokens de depuración → Agregar token**, pégalo con un nombre (por ejemplo
+   "Emulador Carlos"). Repite en el otro emulador. **El token nunca se sube al repositorio.**
+3. **Aplicar App Check SOLO a Firebase AI Logic:** en **App Check → APIs**, elige **Firebase AI Logic** →
+   **Aplicar (Enforce)**. No lo apliques a Firestore ni a Authentication (las demás historias no lo necesitan).
+4. **Remote Config:** crea `summary_model` (texto, valor `gemini-3.8-flash`) y `summary_max_generations` (número,
+   valor `5`) y toca **Publicar cambios**. La app vuelve a leerlos como mucho cada **60 s en debug** (para probar) y
+   cada hora en la versión final (`BuildVariantSettings.kt` en `src/debug` y `src/release`); si no existen, usa esos
+   mismos valores por defecto (el máximo siempre queda entre 1 y 5). Si escribes un modelo que no existe, la app dice
+   "El modelo de IA configurado no existe o ya no está disponible…".
 
 ## US-013 y US-014: decisiones y límites
 - **Usuario verificado (RN-017):** correo verificado en Firebase Auth (`request.auth.token.email_verified`) y cuenta
@@ -95,16 +152,24 @@ App Android para la gestión de academias de fútbol (Desarrollo de Soluciones M
   (eso está en `reports/{uid}`, que solo lee su autor y el ADM). Listar los casos sigue siendo solo para el ADM.
 - **Me gusta en el feed:** para saber si ya di "Me gusta", la app lee mi documento `likes/{uid}` de cada publicación
   de la página (20 lecturas más por página).
-- **Resumen con IA en la comunidad (US-015):** se conectará después de unir esa rama. La comunidad ya tiene el campo
-  `kind` (hoy la regla solo acepta `'TEXTO'`); se agregará `'RESUMEN_PARTIDO'` forzado a visibilidad 'Academia',
-  publicado solo por el DT del equipo con el resumen `PUBLICADO`, y con "un jugador de [equipo]" en lugar de nombres
-  o dorsales.
+- **Resumen con IA en la comunidad (US-015):** en la pantalla del resumen PUBLICADO, solo el DT del equipo ve
+  "Compartir en la comunidad". Crea una publicación `kind 'RESUMEN_PARTIDO'` con visibilidad **siempre 'Academia'**
+  (nunca 'Pública': ninguna información de partidos sale de la academia), con ID fijo `RESUMEN_{matchId}_{n}` (una
+  sola vez por resumen) y con "un jugador de [equipo]" / "un jugador del rival" en lugar de "Jugador #7" / "Rival #7"
+  (sin nombres ni dorsales). Puede tener hasta 5 200 caracteres (el resumen tiene hasta 5 000). La regla exige que
+  quien publica sea el DT del equipo del partido y que ese resumen esté PUBLICADO. Si ya se compartió, la regla lo
+  rechaza y la app dice dónde encontrarlo. Estas publicaciones **no se editan**: su autor solo puede eliminarlas.
+  Una publicación de texto normal no puede usar un ID `RESUMEN_…` (la regla lo impide).
+- **Límite aceptado · resumen compartido eliminado:** si el autor o el ADM eliminan el resumen compartido, ese número
+  de resumen ya no se puede volver a compartir (el documento sigue existiendo como ELIMINADO). Sí se puede compartir
+  uno nuevo después de generar y publicar otra versión (dentro del límite de 5).
 
 ## Librerías de Firebase
 Todas sin versión propia: las controla el **Firebase BoM 34.19.0** (`app/build.gradle.kts`).
 - `firebase-auth`, `firebase-firestore`
 - `firebase-messaging` (US-012): recibe los push. El token de cada teléfono se guarda en `users/{uid}/fcmTokens/{token}`
   al iniciar sesión y se borra al cerrar sesión.
+- `firebase-ai`, `firebase-config`, `firebase-appcheck-playintegrity` y `firebase-appcheck-debug` (solo debug): US-015.
 
 ## Probar un push desde la consola (US-012)
 1. Instala la versión de depuración, inicia sesión y toca **Activar avisos** en el inicio (Android 13+ pide permiso).
@@ -120,6 +185,23 @@ Las reglas viven en `firestore.rules`. Para publicarlas:
 2. Borra todo el contenido del editor y pega el archivo `firestore.rules` **completo** (no solo una parte).
 3. Toca **Publicar**. Si hay un error de sintaxis, la consola lo marca con la línea.
 4. Espera un minuto antes de probar la app (las reglas tardan un poco en aplicarse).
+
+US-015 agregó:
+- `matches/{m}/summaries/{n}`: solo texto editable / aprobado, nombres cortos, estado y aprobación. n de 1 a 5, en
+  orden; el borrador lo leen solo el DT del equipo y el ADM; el PUBLICADO lo leen los miembros de la academia; editar
+  solo `text` en BORRADOR; aprobar en lote con la evaluación; REEMPLAZADO solo si otro queda PUBLICADO en el mismo lote.
+- `matches/{m}/summaryDrafts/{n}`: lo que generó Gemini (entrada anónima, tabla E1 → evento, hechos, lectura, modelo y
+  versión de la plantilla). Solo lo leen el DT del equipo y el ADM; se crea en la misma transacción que
+  `summaries/{n}` y nunca se edita. Así, al publicar, la academia no puede leer lo que generó Gemini.
+- `matches/{m}/summaryReviews/{n}`: evaluación, solo DT y ADM.
+
+Al unir US-015 con main (03/12) se agregó en `communityPosts`:
+- Un `allow create` nuevo para `kind 'RESUMEN_PARTIDO'` (ver "Resumen con IA en la comunidad"). Lee el perfil, el
+  bloqueo, el partido, el equipo y el resumen (5 de 10).
+- En "Editar" (autor), la condición `resource.data.kind == 'TEXTO'`: un resumen compartido no se edita; su autor solo
+  lo puede pasar a ELIMINADO (con el texto vacío), como cualquier publicación.
+
+Nada se borra.
 
 ## Índices de Firestore
 La consulta del ADM "Correcciones y anulaciones" (US-009) necesita un índice compuesto de **grupo de colecciones**:
@@ -154,11 +236,13 @@ US-013 y US-014 necesitan estos índices compuestos (alcance **Colección**, sal
 Los bloqueos activos (`communityBlocks` con `academyId` y `active`) solo usan igualdades: no necesitan índice compuesto.
 
 ## Pruebas unitarias
-Las funciones de estadísticas, marcador y corrección (en `data/model`) tienen pruebas JUnit en `app/src/test`.
-También las de la US-005 (`TrainingTest`: duración total, ventana de asistencia y % mensual), la US-012
+Las funciones de estadísticas, marcador y corrección (en `data/model`) tienen pruebas JUnit en `app/src/test`
+(`StatsTest`). También las de la US-005 (`TrainingTest`: duración total, ventana de asistencia y % mensual), la US-012
 (`AnnouncementTest`: destinatarios de un anuncio y textos de los avisos), la comunidad (`CommunityTest`:
-celular/correo, límites de texto, reportes y moderación) y los avisos de pruebas (`TrialNoticeTest`: vigencia,
-formulario y filtros).
+celular/correo, límites de texto, reportes y moderación), los avisos de pruebas (`TrialNoticeTest`: vigencia,
+formulario y filtros) y el resumen con IA de la US-015 (`SummaryTest`: entrada anónima, formato, "No respaldado",
+"Omisión", reemplazo de nombres, "Desactualizado", destinatarios del aviso "resumen publicado" y texto para la
+comunidad sin nombres ni dorsales).
 Para correrlas, en la terminal de Android Studio:
 
 ```

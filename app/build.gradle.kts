@@ -61,7 +61,14 @@ dependencies {
     // US-012 · Push enviados desde la consola de Firebase (versión del Firebase BoM)
     implementation(libs.firebase.messaging)
     implementation(libs.firebase.firestore)
-
+    // US-015 · Resumen con IA (versiones del Firebase BoM):
+    // Firebase AI Logic (Gemini Developer API), App Check y Remote Config (modelo y máximo de generaciones)
+    implementation(libs.firebase.ai)
+    implementation(libs.firebase.config)
+    // App Check: Play Integrity para la versión final (release) y el proveedor de DEPURACIÓN solo en debug
+    // (emuladores). El proveedor de cada versión se instala en src/debug y src/release (AppCheckSetup.kt).
+    implementation(libs.firebase.appcheck.playintegrity)
+    debugImplementation(libs.firebase.appcheck.debug)
 
     testImplementation(libs.junit)
     androidTestImplementation(platform(libs.androidx.compose.bom))

@@ -173,6 +173,7 @@ class CommunityViewModel : ViewModel() {
     }
 
     fun startEditPost(post: CommunityPost) {
+        if (post.isMatchSummary) return   // US-015: un resumen del partido no se edita
         _uiState.update {
             it.copy(draft = PostDraft(postId = post.id, text = post.text, visibility = post.visibility),
                 errorMessage = null, infoMessage = null)

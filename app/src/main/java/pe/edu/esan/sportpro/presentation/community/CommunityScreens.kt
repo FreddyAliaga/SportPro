@@ -161,7 +161,10 @@ fun PostCard(
 ) {
     SportProCard {
         AuthorHeader(post.authorName, post.authorRole, post.academyName, post.createdAt, post.edited)
-        VisibilityChip(post.isPublic)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            VisibilityChip(post.isPublic)
+            if (post.isMatchSummary) MatchSummaryChip()   // US-015
+        }
         Text(post.text, color = TextoPrincipal, style = MaterialTheme.typography.bodyLarge)
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
             LikeButton(liked, post.likeCount, enabled = !blocked, onClick = onLike)
@@ -170,7 +173,8 @@ fun PostCard(
         }
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             if (isMine) {
-                if (!blocked) TextLink("Editar", onClick = onEdit)
+                // Un resumen del partido (US-015) no se edita (la regla tampoco lo deja): solo se elimina
+                if (!blocked && !post.isMatchSummary) TextLink("Editar", onClick = onEdit)
                 TextLink("Eliminar", color = ErrorTexto, onClick = onDelete)
             } else {
                 TextLink("Reportar", color = TextoSecundario, onClick = onReport)

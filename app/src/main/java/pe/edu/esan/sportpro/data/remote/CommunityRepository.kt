@@ -4,6 +4,7 @@ import com.google.firebase.firestore.DocumentReference
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.Query
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -22,8 +23,11 @@ import pe.edu.esan.sportpro.data.model.PostVisibility
 import pe.edu.esan.sportpro.data.model.PrivacyTexts
 import pe.edu.esan.sportpro.data.model.ReportContentType
 import pe.edu.esan.sportpro.data.model.ReportReason
+import pe.edu.esan.sportpro.data.model.SUMMARY_POST_TEXT_MAX
+import pe.edu.esan.sportpro.data.model.SUMMARY_SHARE_DENIED_MESSAGE
 import pe.edu.esan.sportpro.data.model.UserProfile
 import pe.edu.esan.sportpro.data.model.commentCaseId
+import pe.edu.esan.sportpro.data.model.summaryPostId
 import pe.edu.esan.sportpro.data.model.postCaseId
 import pe.edu.esan.sportpro.data.model.statusAfterReport
 import pe.edu.esan.sportpro.data.model.trialCaseId
@@ -135,6 +139,42 @@ object CommunityRepository {
                 ))
             }.await()
         }
+
+    // US-015: compartir el resumen PUBLICADO de un partido (solo el DT del equipo; la regla lo revisa).
+    // Visibilidad SIEMPRE 'ACADEMIA'. ID fijo RESUMEN_{matchId}_{n}: una sola vez por resumen. No se lee antes
+    // (la regla de lectura no deja preguntar por una publicación que no existe): si ya existía, la regla rechaza
+    // la escritura y se avisa dónde encontrarla.
+    suspend fun shareSummary(matchId: String, summaryNumber: Int, text: String, profile: UserProfile): Result<Unit> {
+        if (!ConnectionChecker.isOnline()) return ConnectionChecker.noConnection()
+        return try {
+            val ref = postsRef.document(summaryPostId(matchId, summaryNumber))
+            firestore.runTransaction { transaction ->
+                transaction.set(ref, hashMapOf(
+                    "academyId" to profile.academyId,
+                    "academyName" to profile.academyName,
+                    "authorUid" to profile.uid,
+                    "authorName" to profile.name,
+                    "authorRole" to profile.role,
+                    "text" to text.trim().take(SUMMARY_POST_TEXT_MAX),
+                    "visibility" to PostVisibility.ACADEMY,
+                    "kind" to PostKind.MATCH_SUMMARY,
+                    "status" to ContentStatus.VISIBLE,
+                    "edited" to false,
+                    "likeCount" to 0,
+                    "reportCount" to 0,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                    "matchId" to matchId,
+                    "summaryNumber" to summaryNumber
+                ))
+            }.await()
+            Result.success(Unit)
+        } catch (e: Exception) {
+            val denied = generateSequence<Throwable>(e) { it.cause }
+                .any { it is FirebaseFirestoreException && it.code == FirebaseFirestoreException.Code.PERMISSION_DENIED }
+            Result.failure(Exception(if (denied) SUMMARY_SHARE_DENIED_MESSAGE else abortedMessage(e)))
+        }
+    }
 
     // Editar: solo el texto, con la marca "editado"
     suspend fun editPost(postId: String, text: String): Result<Unit> =

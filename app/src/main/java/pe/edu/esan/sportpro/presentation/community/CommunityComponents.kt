@@ -106,6 +106,12 @@ fun VisibilityChip(isPublic: Boolean) {
     else StatusChip("Mi academia", CoralSuave, CoralTexto)
 }
 
+// US-015: publicación con el resumen de un partido (compartida por el DT)
+@Composable
+fun MatchSummaryChip() {
+    StatusChip("Resumen del partido", SuperficieSuave, Turquesa)
+}
+
 // "Reportar": elegir un motivo. Se reporta una sola vez por contenido.
 @Composable
 fun ReportDialog(onDismiss: () -> Unit, onReport: (ReportReason) -> Unit) {

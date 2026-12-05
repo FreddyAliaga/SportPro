@@ -16,6 +16,8 @@ rules_version = '2';
 // US-012 (anuncios, avisos de sesiones y de resumen publicado, y tokens de Firebase Cloud Messaging)
 // US-013 (comunidad: publicaciones, comentarios, Me gusta, reportes, moderación del ADM y bloqueo)
 // US-014 (avisos de pruebas de academias verificadas)
+// US-004 (registro simulado de mensualidades: el DT no las lee)
+// US-016 (privacidad y permisos por rol: matriz de permisos en el README; pruebas con Emulator Suite pendientes)
 service cloud.firestore {
   match /databases/{database}/documents {
 
@@ -1585,6 +1587,56 @@ service cloud.firestore {
       allow read: if isDtOfTeam(resource.data.academyId, resource.data.teamId)
         || isAdmOf(resource.data.academyId)
         || isFamily(get(playerPath(resource.data.playerId)).data);
+    }
+
+    // ---------- US-004: mensualidades (registro SIMULADO, sin pasarela de pago, RN-023) ----------
+    // fees/{playerId}_{AAAA-MM}: el ID fijo por jugador y mes evita duplicados. "Vencida" no se guarda (la calcula la app).
+    // Límites aceptados: nunca se borran y el monto no se edita (un error de tipeo no se corrige).
+    match /fees/{feeId} {
+      // RN-015: el ADM de la academia (consulta siempre con where academyId == ...) y la familia, revisada con el
+      // jugador REAL (apoderado o jugador mayor; consulta con where playerId == ..., una por jugador).
+      // El DT NO tiene lectura. Lecturas: perfil (ADM) o jugador y perfil (familia).
+      allow read: if isAdmOf(resource.data.academyId)
+        || isFamily(get(playerPath(resource.data.playerId)).data);
+
+      // "Generar mensualidades": solo el ADM, para un jugador ACTIVO de ese equipo y academia, Pendiente y sin pago.
+      // Sin exists(): la app lee antes las del mes y crea solo las que faltan (un set() sobre una existente es un
+      // update y se rechaza). Lecturas por lote de 15: perfil + 15 jugadores (16 de 20).
+      allow create: if isAdmOf(request.resource.data.academyId)
+        && request.resource.data.keys().hasOnly(['academyId', 'teamId', 'playerId', 'playerName', 'period', 'amount',
+             'dueDate', 'status', 'createdBy', 'createdAt', 'updatedAt'])
+        && request.resource.data.period is string
+        && request.resource.data.period.matches('^[0-9]{4}-(0[1-9]|1[0-2])$')
+        && request.resource.data.playerId is string
+        && feeId == request.resource.data.playerId + '_' + request.resource.data.period
+        && get(playerPath(request.resource.data.playerId)).data.academyId == request.resource.data.academyId
+        && get(playerPath(request.resource.data.playerId)).data.teamId == request.resource.data.teamId
+        && get(playerPath(request.resource.data.playerId)).data.active == true
+        // PRIVACIDAD: nombre corto ("Mateo R.")
+        && request.resource.data.playerName is string
+        && request.resource.data.playerName.size() > 0 && request.resource.data.playerName.size() <= 30
+        && request.resource.data.amount is number
+        && request.resource.data.amount > 0 && request.resource.data.amount <= 5000
+        && request.resource.data.dueDate is timestamp
+        && request.resource.data.status == 'PENDIENTE'
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+
+      // "Marcar como pagada": solo el ADM, de Pendiente a Pagada, con la fecha (no futura) y el medio referencial.
+      // Lecturas: perfil (1 de 10).
+      allow update: if isAdmOf(resource.data.academyId)
+        && resource.data.status == 'PENDIENTE'
+        && request.resource.data.status == 'PAGADA'
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['status', 'paidAt', 'paidMethod', 'paidBy', 'updatedAt'])
+        && request.resource.data.paidAt is timestamp
+        && request.resource.data.paidAt <= request.time
+        && request.resource.data.paidMethod in ['EFECTIVO', 'TRANSFERENCIA', 'OTRO']
+        && request.resource.data.paidBy == request.auth.uid
+        && request.resource.data.updatedAt == request.time;
+
+      allow delete: if false;
     }
 
     // ---------- US-012: anuncios internos ----------

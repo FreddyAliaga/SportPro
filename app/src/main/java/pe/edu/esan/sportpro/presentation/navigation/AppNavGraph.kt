@@ -78,6 +78,8 @@ import pe.edu.esan.sportpro.presentation.match.MatchViewModel
 import pe.edu.esan.sportpro.presentation.catalog.CatalogScreen
 import pe.edu.esan.sportpro.presentation.catalog.CatalogViewModel
 import pe.edu.esan.sportpro.presentation.catalog.EventTypeFormScreen
+import pe.edu.esan.sportpro.presentation.fee.FeeViewModel
+import pe.edu.esan.sportpro.presentation.fee.FeesScreen
 import pe.edu.esan.sportpro.presentation.home.ComingSoonScreen
 import pe.edu.esan.sportpro.presentation.home.HomeScreen
 import pe.edu.esan.sportpro.presentation.home.SplashScreen
@@ -132,8 +134,11 @@ fun AppNavGraph() {
     val communityViewModel: CommunityViewModel = viewModel()
     val moderationViewModel: ModerationViewModel = viewModel()
     val trialViewModel: TrialViewModel = viewModel()
+    // US-004: mensualidades (ADM genera y anota pagos; PAD y JUG consultan; el DT no tiene acceso)
+    val feeViewModel: FeeViewModel = viewModel()
 
     val closeSession: () -> Unit = {
+        feeViewModel.stop()            // US-004
         summaryViewModel.stop()        // US-015
         communityViewModel.stop()      // US-013
         moderationViewModel.stop()
@@ -311,6 +316,7 @@ fun AppNavGraph() {
                         "comunidad" -> navController.navigate("community")           // US-013 (todos)
                         "moderacion" -> navController.navigate("moderation")         // US-013 (ADM: reportes)
                         "avisos" -> navController.navigate("trials")                 // US-014 (todos)
+                        "mensualidades" -> navController.navigate("fees")            // US-004 (ADM, PAD y JUG)
                         else -> navController.navigate("section/${section.id}")
                     }
                 },
@@ -1025,6 +1031,16 @@ fun AppNavGraph() {
             LaunchedEffect(announcementId, profile) { if (profile != null) announcementViewModel.select(announcementId) }
             val back = backClearingMessages(navController, announcementViewModel::clearMessages)
             AnnouncementDetailScreen(viewModel = announcementViewModel, onBack = back)
+        }
+
+        // ---------- US-004 · Mensualidades (registro simulado; el DT no tiene esta sección) ----------
+        composable("fees") {
+            val profile = loginViewModel.uiState.collectAsState().value.profile
+            LaunchedEffect(profile) {
+                if (profile != null) feeViewModel.start(profile) else loginViewModel.ensureProfile()
+            }
+            val back = backClearingMessages(navController, feeViewModel::clearMessages)
+            FeesScreen(viewModel = feeViewModel, onBack = back)
         }
 
         // ---------- US-002 · Registrar mi academia (luego sigue "Crea tu cuenta" y "Revisa tu correo") ----------

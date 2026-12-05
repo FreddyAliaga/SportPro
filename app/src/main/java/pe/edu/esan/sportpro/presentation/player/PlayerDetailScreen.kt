@@ -42,6 +42,7 @@ import pe.edu.esan.sportpro.data.model.toLocalDateText
 import pe.edu.esan.sportpro.presentation.components.ConfirmDialog
 import pe.edu.esan.sportpro.presentation.components.Messages
 import pe.edu.esan.sportpro.presentation.components.AvisoProteccionDatos
+import pe.edu.esan.sportpro.presentation.components.CampoPrivado
 import pe.edu.esan.sportpro.presentation.components.EtiquetaProtegido
 import pe.edu.esan.sportpro.presentation.components.ErrorBox
 import pe.edu.esan.sportpro.presentation.components.InfoBox
@@ -246,18 +247,18 @@ private fun PrivateCard(data: PlayerPrivate?, age: Int?) {
             Text("Cargando…", color = TextoSecundario)
             return@SportProCard
         }
-        DataRow(
+        // US-016 (criterio 3): cada uno de los 8 campos de players/{id}/private/data con su candado
+        CampoPrivado(
             "Nacimiento",
             data.birthDate?.let { date -> "${date.toBirthText()}${age?.let { " ($it años)" } ?: ""}" } ?: "Sin registrar"
         )
-        DataRow("Celular de contacto", data.contactPhone.ifEmpty { "Sin registrar" })
-        DataRow(
-            "Contacto de emergencia",
-            if (data.hasEmergencyContact) "${data.emergencyName} (${data.emergencyRelation}) · ${data.emergencyPhone}"
-            else "Sin registrar"
-        )
-        DataRow("Estatura", data.heightCm?.let { "$it cm" } ?: "Sin registrar")
-        DataRow("Peso", data.weightKg?.let { "$it kg" } ?: "Sin registrar")
+        CampoPrivado("Celular de contacto", data.contactPhone.ifEmpty { "Sin registrar" })
+        CampoPrivado("Contacto de emergencia", data.emergencyName.ifBlank { "Sin registrar" })
+        CampoPrivado("Parentesco", data.emergencyRelation.ifBlank { "Sin registrar" })
+        CampoPrivado("Celular de emergencia", data.emergencyPhone.ifBlank { "Sin registrar" })
+        CampoPrivado("Foto", if (data.photoBase64.isNotEmpty()) "Registrada (se ve arriba)" else "Sin foto")
+        CampoPrivado("Estatura", data.heightCm?.let { "$it cm" } ?: "Sin registrar")
+        CampoPrivado("Peso", data.weightKg?.let { "$it kg" } ?: "Sin registrar")
     }
 }
 

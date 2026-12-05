@@ -74,6 +74,15 @@ App Android para la gestión de academias de fútbol (Desarrollo de Soluciones M
   jugadores activos del equipo recibe el aviso "Ya está el resumen del partido" (si falla, "Reintentar avisos"), y el
   DT puede "Compartir en la comunidad" (solo 'Mi academia', sin nombres ni dorsales). **Pendiente:** probarla en un
   teléfono real con App Check (token de depuración).
+- **US-004 · Registro simulado de mensualidades:** el ADM elige un equipo y un mes (el anterior, el actual o los 2
+  siguientes) y toca "Generar mensualidades" con el monto referencial en soles (S/, hasta 5 000) y la fecha de
+  vencimiento: se crea una mensualidad Pendiente por cada jugador activo que aún no la tiene (generar dos veces no
+  duplica ni da error). Luego la marca como "Pagada" con la fecha (no futura) y el medio (efectivo, transferencia u
+  otro). **No hay pagos reales ni pasarela de pago** (RN-023). "Vencida" se calcula al mostrar (pendiente y con la fecha
+  de vencimiento ya pasada). El apoderado ve las de sus jugadores y el jugador mayor, las suyas. El DT no tiene acceso.
+- **US-016 · Privacidad y permisos por rol:** las reglas de Firestore aplican la matriz de permisos (ver "Matriz de
+  permisos"). En el perfil del jugador, cada uno de los 8 datos privados muestra un candado con "Lo ven el DT del
+  equipo, la administración y la familia". **Pendiente:** probar las reglas con Firebase Emulator Suite (criterio 4).
 
 ## US-015 · Resumen con IA: cómo funciona y decisiones
 - **Librerías nuevas** (sin versión propia: las controla el Firebase BoM 34.19.0): `firebase-ai`, `firebase-config`,
@@ -164,6 +173,58 @@ App Android para la gestión de academias de fútbol (Desarrollo de Soluciones M
   de resumen ya no se puede volver a compartir (el documento sigue existiendo como ELIMINADO). Sí se puede compartir
   uno nuevo después de generar y publicar otra versión (dentro del límite de 5).
 
+## US-004 y US-016: decisiones y límites
+- **Mensualidades:** `fees/{playerId}_{AAAA-MM}` con `academyId`, `teamId`, `playerId`, `playerName` (nombre corto),
+  `period`, `amount`, `dueDate`, `status` (PENDIENTE o PAGADA), `paidAt`, `paidMethod`, `paidBy`, `createdBy`,
+  `createdAt` y `updatedAt`. El ID fijo evita duplicados.
+- **Generar:** exige conexión. La app lee antes en el servidor las mensualidades de la academia en ese mes
+  (`academyId` + `period`, también las de jugadores trasladados) y crea solo las que faltan, en lotes de **9** (las reglas
+  permiten 20 lecturas por lote; con 9, aunque la lectura del perfil no se comparta: 9 jugadores + 9 perfiles = 18).
+  Las mensualidades y las fechas ("hoy", vencimiento y pago) usan la hora de Lima (`ZONA_LIMA`). La regla no usa `exists()`: un `set()` sobre
+  una mensualidad que ya existe cuenta como edición y se rechaza.
+- **Lectura:** el ADM consulta siempre con `academyId`; la familia, una vez por jugador con `where playerId == X`
+  (la regla revisa al jugador real con `isFamily`). El DT no tiene ninguna regla de lectura (RN-015).
+- **Fechas:** el vencimiento y la fecha de pago se guardan como el inicio del día en la zona del teléfono. "Vencida" se
+  decide por día: hoy es posterior al día de vencimiento.
+- **Límites aceptados (US-004):** las mensualidades nunca se borran y el monto no se edita (un error de tipeo no se
+  corrige); tampoco se "des-marca" un pago.
+- **US-016, criterios 1 y 2:** se revisaron las reglas actuales y ya se cumplen (ver la matriz). Los compañeros no leen
+  el perfil de otro jugador (solo ven nombres cortos y datos deportivos en convocatorias, alineación y eventos); los
+  datos de jugadores y partidos solo los leen los miembros de la academia; en la comunidad solo hay publicaciones y
+  avisos (el resumen compartido no lleva nombres ni dorsales) y los menores no tienen cuenta, así que no participan.
+- **US-016, criterio 4 (PENDIENTE):** las reglas no se probaron con Firebase Emulator Suite (decisión de Freddy del
+  05/12, por falta de tiempo). No hay `firebase.json` ni pruebas de reglas en el repositorio.
+
+## Matriz de permisos (según `firestore.rules`)
+"Familia" = los apoderados del jugador o el propio jugador mayor de edad, con la cuenta activa. "Miembros" = cualquier
+usuario activo de la academia. Nada se borra (salvo quitar un "Me gusta" y el token de FCM al cerrar sesión).
+
+| Colección | Leen | Escriben |
+|---|---|---|
+| `users/{uid}` | La propia persona y el ADM de su academia | La propia persona (registro y verificación); el ADM (estado y equipo del DT) |
+| `users/{uid}/fcmTokens` | Solo su dueño | Solo su dueño |
+| `invitations/{código}` | Quien conoce el código (uno); el ADM y el DT listan los suyos | ADM (DT), DT o ADM (PAD/JUG); se gastan al registrarse |
+| `academies`, `teams`, `eventTypes` | Miembros | ADM |
+| `academies/{a}/members` | DT y ADM | Cada uno su ficha; el ADM al (des)activar cuentas |
+| `academies/{a}/exercises` | DT y ADM | DT y ADM (el DT edita solo los suyos) |
+| `players/{id}` (datos deportivos) | ADM, DT del equipo y familia (los compañeros NO) | ADM y DT del equipo; la familia solo `hasEmergencyContact` |
+| `players/{id}/private/data` | ADM, DT del equipo y familia | DT/ADM la fecha de nacimiento; la familia contacto, emergencia, foto y datos físicos |
+| `players/{id}/history` | ADM y DT del equipo | ADM y DT del equipo |
+| `matches`, `events`, `lineup` | Miembros | DT del equipo y operadores |
+| `eventNotes`, `eventHistory` | DT del equipo, operadores y ADM | DT del equipo y operadores |
+| `callups` | DT del equipo y ADM; la familia, la de su jugador | DT convoca; la familia responde |
+| `callupReasons` | DT del equipo; quien respondió, la suya | Quien responde |
+| `summaries` | BORRADOR: DT del equipo y ADM; PUBLICADO: miembros | DT del equipo |
+| `summaryDrafts`, `summaryReviews` | DT del equipo y ADM | DT del equipo |
+| `trainings` | Miembros | DT del equipo |
+| `trainings/{t}/attendance` | DT del equipo y ADM; la familia, la de su jugador | DT del equipo |
+| `fees` (US-004) | ADM; la familia, las de su jugador; **el DT no** | ADM (generar y marcar como pagada) |
+| `announcements` | Sus destinatarios y el ADM | DT (su equipo o la academia) y ADM |
+| `notifications` | Solo su destinatario | Quien hace la acción, para el destinatario real |
+| `communityPosts`, `comments`, `likes` | Usuarios verificados (mayores de edad): 'Mi academia' o 'Pública' | Usuarios verificados no bloqueados |
+| `trialNotices` | Usuarios verificados | ADM y DT de una academia verificada |
+| `reportCases`, `communityBlocks` | ADM de la academia (quien reporta: un caso por ID) | Quien reporta; el ADM modera y bloquea |
+
 ## Librerías de Firebase
 Todas sin versión propia: las controla el **Firebase BoM 34.19.0** (`app/build.gradle.kts`).
 - `firebase-auth`, `firebase-firestore`
@@ -201,6 +262,10 @@ Al unir US-015 con main (03/12) se agregó en `communityPosts`:
 - En "Editar" (autor), la condición `resource.data.kind == 'TEXTO'`: un resumen compartido no se edita; su autor solo
   lo puede pasar a ELIMINADO (con el texto vacío), como cualquier publicación.
 
+US-004 agregó `fees/{feeId}`: solo el ADM crea (Pendiente, jugador activo de ese equipo, ID `playerId_AAAA-MM`,
+monto mayor que 0 y hasta 5 000) y marca como pagada (de Pendiente a Pagada, con fecha no futura y medio
+EFECTIVO / TRANSFERENCIA / OTRO). Leen el ADM y la familia del jugador; el DT no.
+
 Nada se borra.
 
 ## Índices de Firestore
@@ -235,6 +300,9 @@ US-013 y US-014 necesitan estos índices compuestos (alcance **Colección**, sal
 
 Los bloqueos activos (`communityBlocks` con `academyId` y `active`) solo usan igualdades: no necesitan índice compuesto.
 
+Las mensualidades de la US-004 **no necesitan índice**: el ADM consulta con dos igualdades (`academyId` + `period`) y
+la familia con una (`playerId`), sin `orderBy`; el orden se hace en el teléfono.
+
 ## Pruebas unitarias
 Las funciones de estadísticas, marcador y corrección (en `data/model`) tienen pruebas JUnit en `app/src/test`
 (`StatsTest`). También las de la US-005 (`TrainingTest`: duración total, ventana de asistencia y % mensual), la US-012
@@ -242,7 +310,8 @@ Las funciones de estadísticas, marcador y corrección (en `data/model`) tienen 
 celular/correo, límites de texto, reportes y moderación), los avisos de pruebas (`TrialNoticeTest`: vigencia,
 formulario y filtros) y el resumen con IA de la US-015 (`SummaryTest`: entrada anónima, formato, "No respaldado",
 "Omisión", reemplazo de nombres, "Desactualizado", destinatarios del aviso "resumen publicado" y texto para la
-comunidad sin nombres ni dorsales).
+comunidad sin nombres ni dorsales) y las mensualidades de la US-004 (`FeeTest`: ID del mes, "Vencida" por día,
+jugadores a generar sin duplicar, monto y fechas).
 Para correrlas, en la terminal de Android Studio:
 
 ```

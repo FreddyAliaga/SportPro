@@ -29,8 +29,12 @@ object PrivacyTexts {
 
     // US-003 · Perfil del jugador, sección "Datos privados"
     const val PLAYER_PRIVATE_DATA =
-        "Conforme a la Ley N.° 29733, estos datos solo los ven la administración, el DT de su equipo, sus apoderados " +
-            "y el propio jugador si es mayor de edad. La fecha de nacimiento solo la cambian el DT o la administración."
+        "Conforme a la Ley N.° 29733, estos datos solo los ven el DT del equipo, la administración y la familia (sus " +
+            "apoderados y el propio jugador si es mayor de edad). La fecha de nacimiento solo la cambian el DT o la administración."
+
+    // US-016 (criterio 3) · Candado de cada campo privado del perfil: quién puede verlo
+    // ("la familia" = sus apoderados o el propio jugador mayor de edad)
+    const val PRIVATE_FIELD_AUDIENCE = "Lo ven el DT del equipo, la administración y la familia"
 
     // US-003 · Invitar apoderado / jugador
     const val INVITE_GUARDIAN =

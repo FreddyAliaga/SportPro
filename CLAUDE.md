@@ -194,14 +194,32 @@ Están como issues #1 a #16 en el GitHub Project **"SportPro – Historias de Us
 - El resumen con IA (US-015) ya se comparte en la comunidad, forzado a visibilidad ACADEMIA (ver US-015).
 - Índices: ver README (communityPosts ×2, comments, trialNotices, reportCases).
 
+### US-004 / US-016 (rama feature/US-004-US-016-mensualidades-privacidad, 05/12)
+- Mensualidades `fees/{playerId}_{AAAA-MM}` (registro SIMULADO, sin pasarela, RN-023): lógica pura en
+  `data/model/Fee.kt` (pruebas `FeeTest`), acceso en `data/remote/FeeRepository.kt`, pantalla en `presentation/fee`.
+  El ADM escribe el monto (S/, > 0 y ≤ 5 000) y el vencimiento al pulsar "Generar mensualidades" de un equipo y mes
+  (anterior, actual o 2 siguientes); se copian a cada mensualidad. "Marcar como pagada": fecha no futura y medio
+  EFECTIVO/TRANSFERENCIA/OTRO, en transacción. "Vencida" = pendiente y hoy > día de vencimiento (`LocalDate`), no se guarda.
+- Generar: exige conexión; lee antes en el servidor las del mes por `academyId` + `period` (también trasladados) y crea
+  solo las que faltan, en lotes de `FEE_BATCH_SIZE` = 9 (9 jugadores + 9 perfiles ≤ 20; el comentario de la regla dice 15, no se tocó). Fechas con `ZONA_LIMA`. La regla NO usa `exists()`:
+  un `set()` sobre una existente es un update y se rechaza. Generar dos veces no da error.
+- Lectura: `isAdmOf(academyId) || isFamily(get(player))`; el ADM filtra siempre por `academyId`; la familia consulta
+  una vez por jugador con `whereEqualTo("playerId", X)` (nunca `whereIn`); el JUG usa `UserProfile.playerId`.
+  El DT no tiene lectura ni tarjeta. Sin `orderBy`: no hay índice nuevo.
+- Límites aceptados: `delete` false; el monto no se edita (un error de tipeo no se corrige) y un pago no se deshace.
+- US-016: criterios 1 y 2 ya cumplidos por las reglas (revisadas el 05/12; matriz de permisos en el README). Criterio 3:
+  `CampoPrivado` (candado + "Lo ven el DT del equipo, la administración y la familia", con contentDescription) en los 8
+  campos de `players/{id}/private/data` del perfil. **Criterio 4 PENDIENTE** (decisión de Freddy, 05/12): sin Firebase
+  Emulator Suite, sin `firebase.json` ni pruebas de reglas.
+
 ### Estado de las historias (diciembre 2026)
-- **Hechas:** US-001, US-002, US-003, US-006, US-007,
+- **Hechas:** US-001, US-002, US-003, US-004, US-006, US-007,
   US-008 (registro en vivo, operadores, sin conexión), US-010 (marcador y cronología en tiempo real),
   US-009 (corrección y anulación con historial), US-011 (estadísticas, con la asistencia de US-005),
   US-005 (entrenamientos, biblioteca y asistencia), US-012 (anuncios, bandeja, avisos de sesiones y de "resumen
   publicado"; el push se envía desde la consola), US-013 (comunidad y moderación), US-014 (avisos de pruebas) y
-  US-015 (resumen con IA y "Compartir en la comunidad"; **pendiente**: probarla en un teléfono real con App Check).
-- **Pendientes:** US-004, US-016.
+  US-015 (resumen con IA y "Compartir en la comunidad"; **pendiente**: probarla en un teléfono real con App Check) y
+  US-016 (criterios 1 a 3; **pendiente**: criterio 4, pruebas de reglas con Firebase Emulator Suite).
 
 ## Índices de Firestore (se crean en la consola)
 - Grupo de colecciones `eventHistory`: `academyId` ascendente + `changedAt` descendente (consulta del ADM

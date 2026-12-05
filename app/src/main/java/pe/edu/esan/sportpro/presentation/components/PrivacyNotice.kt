@@ -31,6 +31,8 @@ import pe.edu.esan.sportpro.data.model.PrivacyTexts
 import pe.edu.esan.sportpro.ui.theme.SportProTheme
 import pe.edu.esan.sportpro.ui.theme.SuperficieSuave
 import pe.edu.esan.sportpro.ui.theme.Tarjeta
+import pe.edu.esan.sportpro.ui.theme.TextoPrincipal
+import pe.edu.esan.sportpro.ui.theme.TextoSecundario
 import pe.edu.esan.sportpro.ui.theme.TextoSobreSuave
 import pe.edu.esan.sportpro.ui.theme.Turquesa
 
@@ -96,6 +98,27 @@ fun EtiquetaProtegido(modifier: Modifier = Modifier) {
     ) {
         Icon(Icons.Outlined.Lock, contentDescription = null, tint = Turquesa, modifier = Modifier.size(14.dp))
         Text("Protegido", color = Turquesa, fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
+    }
+}
+
+// US-016 (criterio 3): un campo privado del perfil con su candado y el texto de quién puede verlo.
+// El ícono se anuncia como "Dato privado"; el texto de quién lo ve se lee debajo.
+@Composable
+fun CampoPrivado(label: String, value: String, audience: String = PrivacyTexts.PRIVATE_FIELD_AUDIENCE) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(label, color = TextoSecundario, fontSize = 14.sp, modifier = Modifier.weight(1f))
+            Text(value, color = TextoPrincipal, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.weight(1.3f))
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Icon(
+                Icons.Outlined.Lock,
+                contentDescription = "Dato privado",
+                tint = Turquesa,
+                modifier = Modifier.size(13.dp)
+            )
+            Text(audience, color = Turquesa, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        }
     }
 }
 
